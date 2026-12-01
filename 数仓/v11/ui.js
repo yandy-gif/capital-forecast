@@ -1,16 +1,16 @@
 /* ============================================================
    v11 视图层（读库版）
-   模块：集团资金总貌 / 公司资金透视 / 流水归集 / 资金计划 / 资金穿透 / 预实 / 现金流量表
+   模块：集团资金总貌 / 公司资金透视 / 流水归集 / 资金计划 / 收支明细 / 预实 / 现金流量表
    ============================================================ */
 'use strict';
 
 const NAV = [
   { g: '一 · 管理视角', items: [['g-over', '集团资金总貌'], ['g-ent', '公司资金透视']] },
   { g: '二 · 数据输入', items: [['in-flow', '流水归集'], ['in-plan', '资金计划编制']] },
-  { g: '三 · 分析追溯', items: [['p-drill', '资金下钻'], ['p-va', '预实分析']] },
-  { g: '四 · 报告输出', items: [['out-cf', '现金流量表']] }
+  { g: '三 · 分析追溯', items: [['p-drill', '收支明细'], ['p-va', '预实分析']] },
+  { g: '四 · 报告输出', items: [['out-cf', '现金流量表'], ['out-monthly', '资金月报']] }
 ];
-const NO = { 'g-over': '1.1', 'g-ent': '1.2', 'in-flow': '2.1', 'in-plan': '2.2', 'p-drill': '3.1', 'p-va': '3.2', 'out-cf': '4' };
+const NO = { 'g-over': '1.1', 'g-ent': '1.2', 'in-flow': '2.1', 'in-plan': '2.2', 'p-drill': '3.1', 'p-va': '3.2', 'out-cf': '4.1', 'out-monthly': '4.2' };
 
 /* 缓存：全量行（画 12 期趋势）、上一期行（算环比） */
 S.full = null; S.fullKey = ''; S.prev = null; S.prevKey = '';
@@ -70,7 +70,7 @@ const chartFilter = (label, control) => `<label class="chart-filter"><span>${lab
 const chartPeriod = () => chartFilter('分析期间', `<select data-act="period">${periodOptions(S.period)}</select>`);
 
 /* ---------- 图表 ---------- */
-function svgMonthlyChart(months, series, { currency = 'CNY', bars = false, title, compact = false, valueLabels = false, width = 540 } = {}) {
+function svgMonthlyChart(months, series, { currency = 'CNY', bars = false, title, compact = false, valueLabels = false, labelFormat, width = 540 } = {}) {
   const height = compact ? 160 : 218, left = 60, right = 20, top = 18, bottom = height - 36;
   const values = series.flatMap(s => s.values).filter(Number.isFinite);
   const min = Math.min(0, ...values), max = Math.max(0, ...values);
@@ -79,14 +79,14 @@ function svgMonthlyChart(months, series, { currency = 'CNY', bars = false, title
   const step = (width - left - right) / months.length;
   const x = i => left + step * (i + 0.5);
   const barWidth = Math.min(18, step / 3.1);
-  const showValues = valueLabels && months.length <= 6;
-  const barSpace = showValues ? Math.min(step * 0.47, 44) : barWidth + 2;
+  const showValues = valueLabels && (labelFormat || months.length <= 6);
+  const barSpace = labelFormat ? Math.min(step * 0.49, 56) : showValues ? Math.min(step * 0.47, 44) : barWidth + 2;
   const ticks = [min, ...[1, 2, 3].map(i => min + (ceiling - min) * i / 3), 0];
   const grid = [...new Set(ticks)].sort((a, b) => a - b).map(v => {
     const axisLabel = v === 0 || Math.abs(y(0) - y(v)) >= 14;
     return `<line x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}" class="${v === 0 ? 'chart-zero' : 'chart-gridline'}"/>${axisLabel ? `<text x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${big(v)}</text>` : ''}`;
   }).join('');
-  const labels = months.map((m, i) => (months.length <= 6 || (months.length - 1 - i) % 2 === 0)
+  const labels = months.map((m, i) => (labelFormat || months.length <= 6 || (months.length - 1 - i) % 2 === 0)
     ? `<text x="${x(i)}" y="${height - 12}" text-anchor="middle">${esc(m)}</text>` : '').join('');
   const marks = series.map((s, j) => {
     let path = '', connected = false;
@@ -96,27 +96,29 @@ function svgMonthlyChart(months, series, { currency = 'CNY', bars = false, title
       if (bars) {
         const cx = x(i) + (j - (series.length - 1) / 2) * barSpace;
         const color = v < 0 && s.negativeColor ? s.negativeColor : v === 0 && s.zeroColor ? s.zeroColor : s.color;
-        const label = showValues && v !== 0
-          ? `<text class="chart-bar-value" x="${cx}" y="${y(v) + (v > 0 ? -6 : 13)}" text-anchor="middle">${big(v)}</text>` : '';
+        const label = showValues && (v !== 0 || labelFormat)
+          ? `<text class="chart-bar-value" style="--value-color:${color}" x="${cx}" y="${y(v) + (v >= 0 ? -6 : 13)}" text-anchor="middle">${esc((labelFormat || big)(v))}</text>` : '';
         return `<rect x="${cx - barWidth / 2}" y="${v === 0 ? y(0) - 1 : Math.min(y(v), y(0))}" width="${barWidth}" height="${v === 0 ? 2 : Math.abs(y(v) - y(0))}" rx="2" fill="${color}"><title>${esc(hint)}</title></rect>${label}`;
       }
       path += `${connected ? 'L' : 'M'}${x(i)},${y(v)} `;
       connected = true;
-      return `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${s.color}"><title>${esc(hint)}</title></circle>`;
+      const value = showValues ? `<text class="chart-point-value" style="--value-color:${s.color}" x="${x(i)}" y="${y(v) - 8}" text-anchor="middle">${esc((labelFormat || big)(v))}</text>` : '';
+      return `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${s.color}"><title>${esc(hint)}</title></circle>${value}`;
     }).join('');
     return (bars ? '' : `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2.5"/>`) + points;
   }).join('');
   return `<svg class="monthly-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(title || '月度现金流入 / 流出')}（${esc(currency)}）">${grid}${marks}${labels}</svg>`;
 }
 
-function svgLineBars(months, ins, outs, currency = 'CNY') {
+const cashFlowLegend = '<div class="legend"><span><i style="background:var(--in)"></i>流入</span><span><i style="background:var(--out)"></i>流出</span></div>';
+function svgLineBars(months, ins, outs, currency = 'CNY', title, labelFormat, width) {
   return svgMonthlyChart(months, [
     { label: '流入', color: 'var(--in)', values: ins },
     { label: '流出', color: 'var(--out)', values: outs }
-  ], { currency, bars: true }) + '<div class="legend"><span><i style="background:var(--in)"></i>流入</span><span><i style="background:var(--out)"></i>流出</span></div>';
+  ], { currency, bars: true, title, valueLabels: Boolean(labelFormat), labelFormat, width });
 }
-function svgWaterfall(start, items, end, balanceBasis = true) {
-  const w = 720, h = 250, pl = 60, pr = 10, pt = 16, pb = 46;
+function svgWaterfall(start, items, end, balanceBasis = true, w = 720, labelFormat = big) {
+  const h = 250, pl = 60, pr = 10, pt = 16, pb = 46;
   const iw = w - pl - pr, ih = h - pt - pb;
   let running = start;
   const all = [start, end].concat(items.map(i => (running += i.v)));
@@ -124,30 +126,36 @@ function svgWaterfall(start, items, end, balanceBasis = true) {
   const y = v => pt + ih - ((v - min) / Math.max(1, max - min)) * ih;
   const n = items.length + 2, step = iw / n, bw = Math.min(46, step * 0.62);
   let run = start, bars = '', labels = '';
-  const draw = (i, from, to, color, label, val) => {
+  const draw = (i, from, to, color, label, val, drill) => {
     const x = pl + step * i + (step - bw) / 2;
     const top = Math.min(y(from), y(to)), hh = Math.max(1, Math.abs(y(to) - y(from)));
-    bars += `<rect x="${x}" y="${top}" width="${bw}" height="${hh}" fill="${color}" rx="2"><title>${esc(label)} ${val}</title></rect>`;
+    const link = drill ? ` data-act="structure-drill" data-a="${esc(drill.activity)}" data-c="" data-d="${drill.direction}" data-start="${esc(drill.start)}" data-end="${esc(drill.end)}" role="button" tabindex="0" aria-label="查看${esc(label)}流水明细" style="cursor:pointer"` : '';
+    bars += `<rect x="${x}" y="${top}" width="${bw}" height="${hh}" fill="${color}" rx="2"${link}><title>${esc(label)} ${val}${drill ? ' · 点击查看明细' : ''}</title></rect>`;
     labels += `<text x="${x + bw / 2}" y="${top - 4}" text-anchor="middle" font-size="9.5" fill="#4B5563">${val}</text>`;
     labels += `<text x="${x + bw / 2}" y="${h - 26}" text-anchor="middle" font-size="9" fill="#6B7280">${esc(label)}</text>`;
   };
-  draw(0, 0, start, 'var(--navy)', balanceBasis ? '期初余额' : '变动起点', big(start));
+  draw(0, 0, start, 'var(--navy)', balanceBasis ? '期初余额' : '变动起点', labelFormat(start));
   items.forEach((it, k) => {
     const from = run, to = run + it.v;
-    draw(k + 1, from, to, it.adjustment ? 'var(--muted)' : it.v >= 0 ? 'var(--in)' : 'var(--out)', it.name, (it.v >= 0 ? '+' : '−') + big(Math.abs(it.v)));
+    draw(k + 1, from, to, it.adjustment ? 'var(--muted)' : it.v >= 0 ? 'var(--in)' : 'var(--out)', it.name, (it.v >= 0 ? '+' : '−') + labelFormat(Math.abs(it.v)), it.drill);
     run = to;
   });
-  draw(n - 1, 0, end, 'var(--navy)', balanceBasis ? '期末余额' : '净变动', big(end));
+  draw(n - 1, 0, end, 'var(--navy)', balanceBasis ? '期末余额' : '净变动', labelFormat(end));
   return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${balanceBasis ? '账户余额勾稽瀑布' : '收支净变动瀑布'}" style="width:100%;height:auto;display:block">
     <line x1="${pl}" y1="${y(0)}" x2="${w - pr}" y2="${y(0)}" stroke="#D8DEE9"/>${bars}${labels}</svg>
     <div class="legend"><span><i style="background:var(--in)"></i>资金增加</span><span><i style="background:var(--out)"></i>资金减少</span><span><i style="background:var(--navy)"></i>${balanceBasis ? '期初／期末余额' : '起点／净变动'}</span></div>`;
 }
 /* ---------- 资金水位（实际 + 预测 + 安全线） ---------- */
-function svgWaterline(months, act, fc, safe, w) {
-  w = w || 720;
-  const h = 286, pl = 66, pr = 18, pt = 20, pb = 46;
+function svgWaterline(wl) {
+  const { months, act, forecast, line: safe } = wl;
+  const estimated = wl.netsReady && wl.complete ? wl.minLevel : null;
+  const w = 760, h = 286, pl = 72, pr = 42, pt = 22, pb = 46;
   const iw = w - pl - pr, ih = h - pt - pb;
-  const vals = act.filter(v => v != null).concat(fc.filter(v => v != null)).concat(safe ? [safe] : []);
+  const scenarios = [
+    { field: 'historyLevel', cls: 'history', name: '历史外推', color: 'var(--violet)', dash: '2 4' },
+    { field: 'planLevel', cls: 'plan', name: '计划预测', color: 'var(--forecast)', dash: '7 4' }
+  ];
+  const vals = [...act, ...forecast.flatMap(r => [r.planLevel, r.historyLevel]), safe, estimated].filter(Number.isFinite);
   if (!vals.length) return '';
   let min = Math.min(...vals), max = Math.max(...vals);
   // 序列全为正时不强行拉进 0，避免上半区被压扁
@@ -156,19 +164,23 @@ function svgWaterline(months, act, fc, safe, w) {
   if (max === min) { max += 1; min -= 1; }
   const pad = (max - min) * 0.14;
   min -= pad; max += pad;
+  const tickScale = 10 ** Math.floor(Math.log10((max - min) / 4));
+  const interval = tickScale * [1, 2, 2.5, 5, 10].find(step => step * tickScale >= (max - min) / 4);
+  const lowTick = Math.floor(min / interval), highTick = Math.ceil(max / interval);
+  min = lowTick * interval;
+  max = highTick * interval;
   const y = v => pt + ih - ((v - min) / (max - min)) * ih;
-  const n = months.length;
-  const step = iw / Math.max(1, n - 1);
+  const step = iw / Math.max(1, months.length - 1);
   const x = i => pl + step * i;
   const lastA = act.reduce((a, v, i) => (v != null ? i : a), 0);
-  const wan = v => (v == null ? '' : (v / 1e4).toFixed(1));
+  const label = v => reportChartNumber(v);
 
   /* 网格 + y 轴 */
   let grid = '', ylab = '';
-  for (let i = 0; i <= 3; i++) {
-    const v = min + (max - min) * i / 3, yy = y(v);
+  for (let i = lowTick; i <= highTick; i++) {
+    const v = i * interval, yy = y(v);
     grid += `<line x1="${pl}" y1="${yy}" x2="${w - pr}" y2="${yy}" class="chart-gridline"/>`;
-    ylab += `<text x="${pl - 10}" y="${yy + 3.5}" text-anchor="end" font-size="10.5" fill="var(--muted)">${wan(v)}万</text>`;
+    ylab += `<text class="waterline-tick" x="${pl - 10}" y="${yy + 3.5}" text-anchor="end" font-size="11" fill="var(--muted)">${label(v)}</text>`;
   }
   const y0 = y(0);
   const zeroLine = (0 >= min && 0 <= max) ? `<line x1="${pl}" y1="${y0}" x2="${w - pr}" y2="${y0}" class="chart-zero"/>` : '';
@@ -182,16 +194,22 @@ function svgWaterline(months, act, fc, safe, w) {
   if (safe) {
     const ys = y(safe);
     safeLine = `<line x1="${pl}" y1="${ys}" x2="${w - pr}" y2="${ys}" stroke="var(--safety)" stroke-width="1.6" stroke-dasharray="7 4"/>`;
-    safeTag = `<text x="${pl + 6}" y="${ys - 8}" font-size="11" fill="var(--safety)">安全线 ${wan(safe)}万</text>`;
+    safeTag = `<text class="waterline-safe-label" x="${pl + 6}" y="${ys - 8}" font-size="11.5" fill="var(--safety)">人工安全线 ${label(safe)}</text>`;
+  }
+  if (estimated != null) {
+    const ys = y(estimated);
+    safeLine += `<line x1="${pl}" y1="${ys}" x2="${w - pr}" y2="${ys}" stroke="var(--violet)" stroke-width="1.4" stroke-dasharray="5 4"/>`;
+    safeTag += `<text class="waterline-safe-label" x="${pl + 6}" y="${ys + 15}" font-size="11.5" fill="var(--violet)">预计三月最低水位 ${label(estimated)}</text>`;
   }
 
-  /* 实际折线（实线）+ 预测折线（虚线，从最后一个实际点起） */
+  /* 计划和历史分别从同一个实际余额起算。 */
   const ptsA = act.map((v, i) => (v == null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean);
   const pathA = `<polyline points="${ptsA.join(' ')}" fill="none" stroke="var(--blue)" stroke-width="2.2"/>`;
-  const ptsF = [];
-  if (act[lastA] != null) ptsF.push(`${x(lastA).toFixed(1)},${y(act[lastA]).toFixed(1)}`);
-  fc.forEach((v, i) => { if (v != null) ptsF.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`); });
-  const pathF = ptsF.length > 1 ? `<polyline points="${ptsF.join(' ')}" fill="none" stroke="var(--forecast)" stroke-width="2" stroke-dasharray="6 4"/>` : '';
+  const pathF = scenarios.map(({ field, cls, color, dash }) => {
+    const points = forecast.map((r, j) => r[field] == null ? '' : `L${x(act.length + j)},${y(r[field])}`).join('');
+    return points ? `<path class="waterline-${cls}-path" d="M${x(act.length - 1)},${y(act.at(-1))}${points}" fill="none"
+      stroke="${color}" stroke-width="2.3" stroke-linecap="round" stroke-dasharray="${dash}"/>` : '';
+  }).join('');
 
   /* 数据点 + 数值标签 */
   let dots = '', tags = '';
@@ -199,37 +217,48 @@ function svgWaterline(months, act, fc, safe, w) {
     if (v == null) return;
     const below = v < (safe || -Infinity);
     dots += `<circle cx="${x(i)}" cy="${y(v)}" r="3.8" fill="var(--card)" stroke="var(--blue)" stroke-width="2"><title>${esc(months[i])} 实际 ${yuan2(v)} 元</title></circle>`;
-    tags += `<text x="${x(i)}" y="${y(v) - 10}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${below ? 'var(--out)' : 'var(--blue)'}">${wan(v)}</text>`;
+    tags += `<text class="waterline-actual-label ${(lastA - i) % 2 ? 'mobile-hide' : ''}" x="${x(i)}" y="${y(v) - 10}" text-anchor="middle"
+      font-size="11" font-weight="700" fill="${below && wl.complete ? 'var(--out)' : 'var(--blue)'}">${label(v)}</text>`;
   });
-  fc.forEach((v, i) => {
-    if (v == null) return;
-    const below = v < (safe || -Infinity);
-    dots += `<circle cx="${x(i)}" cy="${y(v)}" r="3.8" fill="var(--card)" stroke="${below ? 'var(--out)' : 'var(--forecast)'}" stroke-width="2"><title>${esc(months[i])} 预测 ${yuan2(v)} 元</title></circle>`;
-    tags += `<text x="${x(i)}" y="${y(v) + 16}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${below ? 'var(--out)' : 'var(--forecast)'}">${wan(v)}</text>`;
-  });
+  for (const { field, cls, name, color } of scenarios) {
+    forecast.forEach((r, j) => {
+      const v = r[field];
+      if (v == null) return;
+      const i = act.length + j;
+      const plan = field === 'planLevel';
+      const above = plan ? r.historyLevel == null || v >= r.historyLevel : r.planLevel != null && v > r.planLevel;
+      const title = `${r.month} ${name} · 预计期末 ${yuan2(v)} 元${plan ? ' · 原计划净流量 ' + yuan2(r.plan) + ' 元' : ''}`;
+      dots += `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="var(--card)" stroke="${color}" stroke-width="2"><title>${esc(title)}</title></circle>`;
+      tags += `<text class="waterline-forecast-label waterline-${cls}-value" x="${x(i)}" y="${y(v) + (above ? -9 : 17)}"
+        text-anchor="middle" font-size="12" font-weight="700" fill="${color}">${label(v)}</text>`;
+    });
+  }
 
   /* x 轴 */
   let xlab = '';
   months.forEach((m, i) => {
-    xlab += `<text x="${x(i)}" y="${h - 18}" text-anchor="middle" font-size="10.5" fill="var(--muted)">${esc(m.slice(2))}</text>`;
+    xlab += `<text class="waterline-date ${i < lastA && (lastA - i) % 2 ? 'mobile-hide' : ''}" x="${x(i)}" y="${h - 18}"
+      text-anchor="middle" font-size="10.5" fill="var(--muted)">${esc(m.slice(2))}</text>`;
   });
 
-  return `<svg class="waterline-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="资金水位与预测（人民币万元）">
+  return `<svg class="waterline-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="资金水位与预测（人民币）">
     ${shade}${grid}${zeroLine}${safeLine}${shadeTag}${safeTag}
     ${pathA}${pathF}${dots}${tags}${ylab}${xlab}
   </svg>
-  <div class="legend"><span><i style="background:var(--blue)"></i>实际月末可用（实线）</span>
-    <span><i style="background:var(--forecast)"></i>预测（虚线）</span>
-    ${safe ? '<span><i style="background:var(--safety)"></i>安全线</span>' : ''}</div>`;
+  <div class="legend"><span><i style="background:var(--blue)"></i>实际期末可用</span>
+    <span><i style="background:var(--forecast)"></i>计划预测${forecast.some(r => r.planLevel != null) ? '' : '（缺连续计划）'}</span>
+    <span><i style="background:var(--violet)"></i>历史外推${forecast.some(r => r.historyLevel != null) ? '' : '（缺历史流水）'}</span>
+    ${safe ? `<span><i style="background:var(--safety)"></i>人工安全线</span>` : ''}
+    ${estimated != null ? '<span><i style="background:var(--violet)"></i>预计三月最低水位（参考）</span>' : ''}</div>`;
 }
 
 /* ---------- 侧栏 / 顶栏 ---------- */
 function buildSide() {
   const pend = (S.meta && S.meta.counts ? S.meta.counts.pending : 0) + (S.meta && S.meta.counts ? S.meta.counts.draft : 0);
   const el = $('#side'); if (!el) return;
-  el.innerHTML = NAV.map(g => `<div class="grp"><div class="t">${esc(g.g)}</div>
-    ${g.items.map(([t, n]) => `<a href="#" data-act="tab" data-tab="${t}" class="${S.tab === t ? 'on' : ''}">
-      <b>${NO[t]}</b>${n}${t === 'in-flow' && pend ? `<span class="cnt">${pend}</span>` : ''}</a>`).join('')}</div>`).join('');
+  el.innerHTML = `<div class="side-brand"><strong>资金管理</strong><span>生态多主体工作台</span></div><nav class="side-nav" aria-label="功能导航">` + NAV.map(g => `<div class="grp"><div class="t">${esc(g.g)}</div>
+    ${g.items.map(([t, n]) => `<a href="#" data-act="tab" data-tab="${t}" class="${S.tab === t ? 'on' : ''}"${S.tab === t ? ' aria-current="page"' : ''}>
+      <b>${NO[t]}</b>${n}${t === 'in-flow' && pend ? `<span class="cnt">${pend}</span>` : ''}</a>`).join('')}</div>`).join('') + `</nav><div class="side-footer">生态多主体 · 资金管理</div>`;
 }
 function buildHeader() {
   const el = $('#hdr-badges'); if (!el) return;
@@ -249,62 +278,58 @@ function buildHeader() {
 const RESTR_KIND_ORDER = ['保证金', '未到期定期存款', '境外受监管', '质押存款', '冻结', '公管资产'];
 function restrictedData() {
   const rs = ((S.snap || S.full || {}).restricted) || {};
+  const accounts = (rs.accounts || []).filter(a => a.amt > 0 || a.missingFx);
+  const groups = new Set(accounts.map(a => accountKey(a) + '|' + a.kind));
   return {
-    total: rs.total || 0, n: rs.n || 0, manual: rs.manual || 0,
-    kinds: rs.kinds || [], accounts: rs.accounts || [], rows: rs.rows || [],
-    rules: rs.rules || ((S.meta && S.meta.restrictedRules) || [])
+    n: accounts.reduce((s, a) => s + a.n, 0),
+    accounts,
+    rows: (rs.rows || []).filter(r => groups.has(accountKey(r) + '|' + r.restricted_kind))
   };
 }
+
 function restrictedCard(scopeName, onlyEntity) {
   const d = restrictedData();
-  const kind = S.restrKind || '';
-  const keep = a => (!onlyEntity || a.entity === onlyEntity) && (!kind || a.kind === kind);
-  const accs = d.accounts.filter(keep);
-  const rows = d.rows.filter(r => (!onlyEntity || r.entity === onlyEntity) && (!kind || r.restricted_kind === kind));
-  const rules = d.rules.length ? d.rules : ((S.meta && S.meta.restrictedRules) || []);
-  const kindNames = RESTR_KIND_ORDER.concat(rules.map(r => r.kind)).filter((v, i, a) => a.indexOf(v) === i);
-  const chip = (label, val, n, on) => `<button class="chipbtn ${on ? 'on' : ''}" data-act="restr-kind" data-k="${esc(val)}">${esc(label)}${n != null ? `<span class="n">${n}</span>` : ''}</button>`;
-  const amtOf = kd => ((d.kinds.find(x => x.kind === kd) || {}).amt || 0);
-  const sumAcc = accs.reduce((s, a) => s + (a.amt || 0), 0);
-  return `<div class="card" style="margin-bottom:12px">
-    <h3>受限资金（自动识别）<span>${esc(scopeName)} · 摘要 / 对方户名命中关键词即打标签 · 内部往来不计入</span></h3>
-    <div class="kpis" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px">
-      ${kpi('受限合计', big(d.total), '元', `<span class="s">${d.accounts.length} 个账户 · ${d.n} 笔</span>`, 'warnline')}
-      ${kpi('保证金', big(amtOf('保证金')), '元')}
-      ${kpi('未到期定期存款', big(amtOf('未到期定期存款')), '元')}
-      ${kpi('人工补录', big(d.manual), '元', '<span class="s">仅对无自动识别的账户生效</span>')}
+  const accs = d.accounts.filter(a => !onlyEntity || a.entity === onlyEntity);
+  if (!accs.length) return '';
+  const rows = d.rows.filter(r => !onlyEntity || r.entity === onlyEntity);
+  const total = accs.reduce((s, a) => s + (a.amt || 0), 0);
+  const pendingFx = accs.some(a => a.missingFx);
+  const classes = [...new Set(accs.map(a => a.kind))];
+  const label = classes.length === 1 ? classes[0] : '受限资金';
+  return `<section class="card dashboard-card restricted-result" aria-label="${esc(label)}">
+    <div class="dashboard-heading">
+      <div><h3>${esc(label)}</h3><p>${esc(scopeName)} · 截至 ${esc(S.snap?.end || '—')}${total > 0 && pendingFx ? ' · 部分记录待折算' : ''}</p></div>
+      <strong class="restricted-amount">${total > 0 ? yuan2(total) + ' 元' : '待折算'}</strong>
     </div>
-    <div class="chips" style="margin-bottom:8px">
-      ${chip('全部', '', d.accounts.length, !kind)}
-      ${d.kinds.map(x => chip(x.kind, x.kind, x.n, kind === x.kind)).join('') || '<span class="mini">尚无识别结果</span>'}
-    </div>
-    ${accs.length ? `<div class="scroll tall"><table class="tbl"><thead><tr><th>主体</th><th>银行</th><th>账号</th><th>类别</th>
-        <th class="num">最后余额</th><th class="num">受限金额</th><th class="num">笔数</th><th>最近时点</th></tr></thead><tbody>
-        ${accs.map(a => `<tr>
-          <td class="r">${esc(a.entity)}</td><td class="r">${esc(a.bank || '—')}</td><td class="mono">${esc(a.account || '—')}</td>
-          <td><span class="chip">${esc(a.kind)}</span></td>
-          <td class="num">${a.balance == null ? '—' : yuan2(a.balance)}${a.missingFx ? ' <span class="mini">汇率缺失</span>' : ''}</td>
-          <td class="num out">${yuan2(a.amt)}</td><td class="num">${a.n}</td><td class="mini">${esc(a.date || '—')}</td></tr>`).join('')}
-        <tr class="total"><td colspan="5">合计（折人民币）${kind ? ' · 仅' + esc(kind) : ''}</td><td class="num">${yuan2(sumAcc)}</td><td class="num">${accs.reduce((s, a) => s + a.n, 0)}</td><td></td></tr>
-      </tbody></table></div>` : `<div class="empty"><div class="t">没有识别到${kind ? esc(kind) : '受限资金'}</div>流水摘要或对方户名命中关键词后自动打标签；可在下方补关键词。</div>`}
-    ${rows.length ? `<details style="margin-top:10px"><summary class="mini">逐笔明细 ${rows.length} 笔（点击展开）</summary>
-      <div class="scroll tall" style="margin-top:8px"><table class="tbl"><thead><tr><th>日期</th><th>主体</th><th>方向</th><th class="num">金额</th><th>对方户名</th><th>摘要</th><th>类别</th></tr></thead><tbody>
-        ${rows.slice(-200).reverse().map(r => `<tr><td class="r">${esc(r.txn_date)}</td><td class="r">${esc(r.entity)}</td>
-          <td>${r.direction === '收' ? '<span class="chip matched">收</span>' : '<span class="chip pending">支</span>'}</td>
-          <td class="num ${r.direction === '收' ? 'in' : 'out'}">${yuan2(r.amount)}</td>
-          <td class="sub">${esc((r.counterparty || '—').slice(0, 18))}</td><td class="sub">${esc((r.memo || '').slice(0, 28))}</td>
-          <td class="mini">${esc(r.restricted_kind || '')}</td></tr>`).join('')}
-      </tbody></table></div></details>` : ''}
+    ${rows.length ? `<div class="scroll restricted-detail" role="region" aria-label="受限资金流水明细" tabindex="0">
+      <table class="tbl"><thead><tr><th scope="col">日期</th><th scope="col">公司 / 开户行</th>
+        ${classes.length > 1 ? '<th scope="col">类别</th>' : ''}<th scope="col">对方户名</th><th scope="col">摘要</th>
+        <th scope="col" class="num">计入金额</th></tr></thead><tbody>
+        ${rows.slice().reverse().map(r => `<tr>
+          <td>${esc(r.txn_date)}</td><td>${esc(r.entity)}<div class="mini">${esc(r.bank || '—')}</div></td>
+          ${classes.length > 1 ? `<td>${esc(r.restricted_kind)}</td>` : ''}
+          <td>${esc(r.counterparty || '—')}</td><td class="sub">${esc(r.memo || '—')}</td>
+          <td class="num">${r.direction === '收' ? '−' : '+'}${yuan2(r.restricted_amount ?? r.amount)} ${esc((r.ccy || 'CNY') === 'CNY' ? '元' : r.ccy)}</td>
+        </tr>`).join('')}
+      </tbody></table></div>` : ''}
+  </section>`;
+}
+
+function restrictedMaintenance() {
+  const rules = S.snap?.restricted?.rules || S.meta?.restrictedRules || [];
+  const kindNames = [...new Set([...RESTR_KIND_ORDER, ...rules.map(r => r.kind)])];
+  return `<details class="dashboard-tools">
+    <summary>受限资金规则与补录</summary>
     ${(() => {
-      const list = accountRows().filter(a => !onlyEntity || a.entity === onlyEntity);
+      const list = accountRows().filter(a => a.masterAccount != null);
       if (!list.length) return '';
-      return `<details style="margin-top:8px"><summary class="mini">人工补录（自动识别没覆盖到的账户，${list.filter(a => a.restricted).length} 个已填）</summary>
+      return `<details style="margin-top:8px"><summary class="mini">人工补录</summary>
       <div class="scroll tall" style="margin-top:8px"><table class="tbl"><thead><tr><th>主体</th><th>银行</th><th>账号</th><th class="num">末笔余额</th><th class="num">自动受限</th><th class="num">人工补录</th></tr></thead><tbody>
         ${list.map(o => `<tr><td class="r">${esc(o.entity)}</td><td class="r">${esc(o.bank)}</td><td class="mono">${esc(o.account || '待补登')}</td>
           <td class="num">${o.balance == null ? '—' : yuan2(o.balance)}</td>
           <td class="num ${o.autoRestricted ? 'out' : 'sub'}">${o.autoRestricted ? yuan2(o.autoRestricted) : '—'}</td>
-          <td class="num">${o.masterAccount != null ? `<input class="mono" style="width:96px;text-align:right;border:1px solid #E5E7EB;border-radius:4px;padding:1px 4px"
-            data-act="restricted" data-entity="${esc(o.entity)}" data-bank="${esc(o.bank)}" data-ac="${esc(o.masterAccount)}" value="${o.restricted || ''}" placeholder="0">` : '—'}</td></tr>`).join('')}
+          <td class="num"><input class="mono" style="width:96px;text-align:right;border:1px solid #E5E7EB;border-radius:4px;padding:1px 4px"
+            data-act="restricted" data-entity="${esc(o.entity)}" data-bank="${esc(o.bank)}" data-ac="${esc(o.masterAccount)}" value="${o.restricted || ''}" placeholder="输入金额"></td></tr>`).join('')}
       </tbody></table></div>
       <div class="note">自动识别命中的账户不重复扣人工补录值；只有自动识别为 0 的账户才按人工补录金额扣减。</div></details>`;
     })()}
@@ -315,9 +340,9 @@ function restrictedCard(scopeName, onlyEntity) {
         <div class="field sm"><label>新增关键词</label><input id="restr-kw" placeholder="如：保函保证金" style="min-width:150px"></div>
         <button class="btn sm" data-act="restr-rule-save">加入识别</button>
       </div>
-      <div class="note">识别只看摘要与对方户名，不改科目分类；内部往来（映射表 is_internal）不参与识别，两类标签不混用。新增关键词对之后导入/确认的流水生效，历史流水需重新导入或改一次科目触发重算。</div>
+      <div class="note">受限资金根据摘要与对方户名匹配规则；新增关键词对后续导入和确认生效。</div>
     </details>
-  </div>`;
+  </details>`;
 }
 
 
@@ -339,7 +364,7 @@ function overviewChartData(kind, company) {
   const missing = new Set();
   const entries = (full.rows || []).filter(r => group || r.entity === company).map(r => {
     return { row: r, date: isBalance ? (r.balance_date || r.txn_date) : r.txn_date };
-  }).filter(({ row, date }) => date && date.slice(0, 7) <= S.snap.end && (!isBalance || Number.isFinite(row.balance)));
+  }).filter(({ date }) => date && date.slice(0, 7) <= S.snap.end);
   const buckets = new Map();
   entries.forEach(entry => {
     const month = entry.date.slice(0, 7);
@@ -361,32 +386,17 @@ function overviewChartData(kind, company) {
     if (!rates.has(code)) { missing.add(code); return null; }
     return value * rates.get(code);
   };
-  const latest = new Map();
-  const updateBalances = batch => {
-    for (const entry of batch) {
-      const { row, date } = entry;
-      const key = JSON.stringify([row.entity, row.bank || '', row.account || '']);
-      const previous = latest.get(key);
-      if (!previous || date > previous.date || (date === previous.date && Number(row.id) >= Number(previous.row.id))) {
-        latest.set(key, entry);
-      }
-    }
-  };
-  if (isBalance) {
-    for (const month of observed) {
-      if (month >= months[0]) break;
-      updateBalances(buckets.get(month));
-    }
-  }
+  const balanceSource = isBalance ? (full.rows || []).filter(r => group || r.entity === company) : [];
   const points = months.map(month => {
     const batch = buckets.get(month);
     if (!batch) return { month };
     if (isBalance) {
-      updateBalances(batch);
-      const values = [...latest.values()].map(({row}) => amount(row, row.balance)).filter(Number.isFinite);
-      return { month, balance: values.length ? values.reduce((a, b) => a + b, 0) : null };
+      const balances = [...accountBalancesAt(balanceSource, month).values()];
+      const values = balances.map(row => amount(row, row.balance)).filter(Number.isFinite);
+      return { month, balance: values.length ? values.reduce((a, b) => a + b, 0) : null,
+        estimated: balances.some(r => r.balance_estimated) || undefined };
     }
-    const eligible = group ? batch.filter(({row}) => !isInt(row)) : batch;
+    const eligible = batch.filter(({row}) => !isWealthTransfer(row) && (!group || !isInt(row)));
     let inflow = 0, outflow = 0, count = 0;
     for (const {row} of eligible) {
       const raw = Number.isFinite(row.amount) ? row.amount : (ENT(row.entity).ccy || 'CNY') === 'CNY' ? row.amt_cny : null;
@@ -411,28 +421,35 @@ function overviewChartBody(kind, company, compactOverview = false) {
   const valueAt = key => points.map(p => p[key] ?? null);
   const hasData = points.some(p => fields.some(([key]) => p[key] != null));
   const basis = group ? '最新已生效汇率统一折算' : '公司原币';
-  const scope = isBalance ? '每月取各账户最后已知余额，含沿用余额，未扣受限资金' : (group ? '已确认流水，剔除内部往来' : '已确认流水，含内部往来');
+  const scope = isBalance ? '取各账户月末已知余额，含沿用余额，未扣受限资金' : (group ? '已确认流水，剔除内部往来和理财划转' : '已确认流水，含内部往来，理财划转单列');
+  const estimates = points.filter(p => p.estimated).map(p => p.month);
   const coverage = missing.length ? ` · 未计入缺汇率的 ${esc(missing.join('、'))} 金额` : '';
+  const width = paired => Math.max(330, 80 + months.length * (paired ? 110 : 66));
+  const withScroll = (svg, paired, title) => `<div class="trend-plot" style="--chart-min-width:${width(paired)}px"
+    role="region" aria-label="${title} · 可横向滚动" tabindex="0">${svg}</div>`;
   let support = '';
   if (!isBalance && hasData) {
-    const plot = svgMonthlyChart(months, [{
+    const plot = withScroll(svgMonthlyChart(months, [{
       label: '净流量', color: 'var(--in)', negativeColor: 'var(--out)', zeroColor: 'var(--muted)', values: valueAt('net')
-    }], { currency, bars: true, title: '月度净流量', compact: true });
+    }], { currency, bars: true, title: '月度净流量', compact: true, valueLabels: true, labelFormat: reportChartNumber, width: width(false) }), false, '月度净流量');
     const recent = points.findLast(p => Number.isFinite(p.net));
     const latest = recent ? `<span>${esc(recent.month)} · ${recent.net > 0 ? '+' : ''}${big(recent.net)} ${esc(currency)}</span>` : '';
     support = compactOverview ? `<details class="support-chart"><summary>月度净流量 ${latest}</summary>${plot}</details>`
       : `<section class="support-chart"><h4>月度净流量 <span>流入减流出</span></h4>${plot}</section>`;
   }
   const chart = !hasData ? '<div class="empty">所选公司暂无可展示数据</div>'
-    : isBalance ? svgMonthlyChart(months, [{ label: '账户余额', color: 'var(--blue)', values: valueAt('balance') }], { currency, title: '账户余额趋势' })
+    : isBalance ? withScroll(svgMonthlyChart(months, [{ label: '账户余额', color: 'var(--blue)', values: valueAt('balance') }],
+      { currency, title: '账户余额趋势', valueLabels: true, labelFormat: reportChartNumber, width: width(false) }), false, '账户余额趋势')
       : `<div class="flow-plot">
-        <div>${svgLineBars(months, valueAt('inflow'), valueAt('outflow'), currency)}</div>${support}
+        <div class="flow-main">${withScroll(svgLineBars(months, valueAt('inflow'), valueAt('outflow'), currency, '现金流入 / 流出',
+          reportChartNumber, width(true)), true, '现金流入 / 流出')}${cashFlowLegend}</div>${support}
       </div>`;
-  return `<div class="overview-chart-meta">${months.length ? esc(months[0] + ' 至 ' + months.at(-1)) + ' · ' : ''}${esc(currency)} · ${basis}</div>
-    ${chart}<div class="note">${scope}${coverage}。</div>
+  return `<div class="overview-chart-meta">${months.length ? esc(months[0] + ' 至 ' + months.at(-1)) + ' · ' : ''}${esc(currency)} · ${basis}
+    ${months.length > (isBalance ? 6 : 4) ? ' · 可横向浏览月份' : ''}</div>
+    ${chart}<div class="note">${scope}${coverage}。${estimates.length ? esc(estimates.join('、')) + ' 含次月首笔流水倒推余额。' : ''}</div>
     ${hasData ? `<details class="chart-data"><summary>查看月度数据</summary>
       <table class="tbl"><thead><tr><th>月份</th>${fields.map(([, label]) => `<th class="num">${label}（${esc(currency)}）</th>`).join('')}</tr></thead>
-      <tbody>${points.map(p => `<tr><td>${esc(p.month)}</td>${fields.map(([key]) => `<td class="num">${yuan2(p[key])}</td>`).join('')}</tr>`).join('')}</tbody></table></details>` : ''}`;
+      <tbody>${points.map(p => `<tr><td>${esc(p.month)}${p.estimated ? ' · 含倒推' : ''}</td>${fields.map(([key]) => `<td class="num">${yuan2(p[key])}</td>`).join('')}</tr>`).join('')}</tbody></table></details>` : ''}`;
 }
 
 function overviewChart(kind, title) {
@@ -450,7 +467,7 @@ function bankDistribution(company, all, acc, showCompanyPicker = false) {
   const names = { balance: '账户余额', available: '可用资金', net: '净流量', inflow: '流入', outflow: '流出' };
   const stock = metric === 'balance' || metric === 'available';
   const groups = new Map();
-  const records = (stock ? acc : all).filter(r => r.entity === company &&
+  const records = (stock ? acc : managementFlows(all)).filter(r => r.entity === company &&
     (stock || metric === 'net' || r.direction === (metric === 'inflow' ? '收' : '支')));
   records.forEach(r => {
     const bank = r.bank || '银行待核对';
@@ -478,7 +495,8 @@ function bankDistribution(company, all, acc, showCompanyPicker = false) {
       </div>
       <span class="comparison-amount" title="${yuan2(value)} 元" aria-label="${yuan2(value)} 元">${formatted}</span></li>`;
   }).join('');
-  const basis = stock ? '取截至期末的最后已知余额，' + (metric === 'balance' ? '未扣受限资金' : '已扣受限资金') : '按所选公司的已确认流水汇总，含内部往来';
+  const basis = stock ? '取截至期末的账户余额，' + (metric === 'balance' ? '未扣受限资金' : '已扣受限资金') : '按所选公司的已确认流水汇总，含内部往来，剔除理财划转';
+  const estimatedBanks = [...new Set(records.filter(r => r.basis === '次月流水倒推').map(r => r.bank))];
   const picker = showCompanyPicker && company
     ? chartFilter('公司', `<select data-act="bank-company">${entityOptions(company)}</select>`) : '';
   return `<section class="card dashboard-card comparison-card"><div class="comparison-head">
@@ -487,7 +505,7 @@ function bankDistribution(company, all, acc, showCompanyPicker = false) {
       ${picker}${metrics}
     </div></div>
     ${rows ? `<ul class="comparison-list" aria-label="${esc(company)}各银行${names[metric]}">${rows}</ul>` : '<div class="empty">当前范围暂无银行数据</div>'}
-    <div class="note">${basis}。${list.some(([, g]) => g.missing) ? '有缺项时仅展示已有金额。' : ''}</div>
+    <div class="note">${basis}。${estimatedBanks.length ? esc(estimatedBanks.join('、')) + '含次月首笔流水倒推余额。' : ''}${list.some(([, g]) => g.missing) ? '有缺项时仅展示已有金额。' : ''}</div>
     ${unavailable.length ? `<details class="chart-data"><summary>${unavailable.length} 家银行暂无可用数据</summary><p>${esc(unavailable.join('、'))}</p></details>` : ''}
   </section>`;
 }
@@ -505,9 +523,9 @@ function paneOverview() {
   const rawAll = rows();
   const intRows = rawAll.filter(isInt);
   const intAmt = intRows.reduce((s, r) => s + cny(r), 0);
-  const all = rawAll.filter(r => !isInt(r));
+  const all = managementFlows(rawAll).filter(r => !isInt(r));
   const a = agg(all);
-  const prevRows = S.prev ? (S.prev.rows || []).filter(r => !isInt(r)) : [];
+  const prevRows = S.prev ? managementFlows(S.prev.rows || []).filter(r => !isInt(r)) : [];
   const prev = S.prev && prevRows.length && rawAll.length && !S.prev.pending && !(S.prev.missingFx || []).length && !S.snap.pending && !(S.snap.missingFx || []).length ? agg(prevRows) : null;
   const acc = accountRows();
   const bankCompany = ENT(S.bankCompany).short || ENT(S.entity).short ||
@@ -519,20 +537,18 @@ function paneOverview() {
   const balTotal = acc.reduce((s, o) => s + (o.cnyBalance || 0), 0);
   const missing = (S.snap.missingFx || []).concat(acc.filter(o => o.ccy !== 'CNY' && !o.fx).map(o => o.entity));
   const full = S.full || S.snap;
-  const alerts = E().filter(e => !e.pending).map(e => {
-    const ea = acc.filter(o => o.entity === e.short);
-    const av = ea.reduce((s, o) => s + (o.cnyAvail || 0), 0);
-    const line = safeLine(e.short);
-    return { e: e.short, av, line, gap: av - line, set: isSafeSet(e.short), known: ea.length > 0 && ea.every(o => o.cnyAvail != null) };
-  }).filter(x => x.line > 0 && x.set).sort((x, y) => x.gap - y.gap);
-  const below = alerts.filter(x => x.known && x.gap < 0);
   const wlMap = {};
   E().forEach(x => { if (!x.pending) wlMap[x.short] = waterline(x.short, 8); });
+  const alerts = Object.entries(wlMap).filter(([,wl]) => wl.lastM || wl.line != null).map(([e, wl]) => {
+    const av = wl.balance.value;
+    return { e, av, gap: wl.complete && wl.line != null ? av - wl.line : null, wl };
+  }).sort((x, y) => (x.gap ?? Infinity) - (y.gap ?? Infinity));
+  const below = alerts.filter(x => x.gap != null && x.gap < 0);
   const pend = S.snap.pending;
   // 仅将已有实际流水的主体纳入覆盖统计；各主体预测起点可能不同。
   const forecastEntities = E().filter(e => !e.pending && wlMap[e.short] && wlMap[e.short].lastM &&
     (full.rows || []).some(r => r.entity === e.short && r.balance != null));
-  const coverage = [0, 1, 2].map(i => forecastEntities.filter(e => wlMap[e.short].planFlags[i]).length);
+  const coverage = [0, 1, 2].map(i => forecastEntities.filter(e => wlMap[e.short].report[i]?.source === 'plan').length);
   const forecastRisks = forecastEntities.map(e => ({ e: e.short, wl: wlMap[e.short] }))
     .filter(x => x.wl.breachMonth).sort((a, b) => a.wl.breachMonth.localeCompare(b.wl.breachMonth) || a.wl.minLevel - b.wl.minLevel);
 
@@ -547,9 +563,9 @@ function paneOverview() {
 
   <div class="kpis overview-kpis">
     ${kpi('可用资金', big(avail), '元', periodChange(null, null) + ` · ${acc.length} 个账户`, 'okline')}
-    ${kpi('受限资金（自动）', big(restA), '元', periodChange(null, null) + `<span class="s"> · ${rsum.n} 笔识别 · 人工补录 ${big(rest)}</span>`, 'warnline')}
+    ${restA > 0 ? kpi('受限资金（自动）', big(restA), '元', periodChange(null, null) + `<span class="s"> · ${rsum.n} 笔识别${rest > 0 ? ' · 人工补录 ' + big(rest) : ''}</span>`, 'warnline') : ''}
     ${kpi('本期净流量', (a.net >= 0 ? '+' : '−') + big(Math.abs(a.net)), '元', periodChange(a.net, prev && prev.net) + `<span class="s"> · 流入 ${big(a.inflow)} · 流出 ${big(a.outflow)}</span>`, a.net >= 0 ? 'in' : 'out')}
-    ${kpi('账户余额合计', big(balTotal), '元', periodChange(null, null) + `<span class="s"> · 末笔余额折人民币</span>`)}
+    ${kpi('账户余额合计', big(balTotal), '元', periodChange(null, null) + `<span class="s"> · ${acc.some(o => o.basis === '次月流水倒推') ? '含次月流水倒推' : '末笔余额折人民币'}</span>`)}
   </div>
 
   <div class="grid g32 overview-charts">
@@ -570,7 +586,8 @@ function paneOverview() {
   <div class="dashboard-data-note">聚合刷新 ${esc((S.snap.aggAt || '').slice(0, 16) || '暂无')}。刷新时间不等于流水截至时间。内部往来金额 ${big(intAmt)} 元。</div>
   ${restrictedCard('集团合计')}
   <details class="card dashboard-card dashboard-tools">
-    <summary>汇率表与维护</summary>
+    <summary>参数与数据维护</summary>
+      <h3>汇率</h3>
       <div class="scroll" style="max-height:220px"><table class="tbl"><thead><tr><th>币种对</th><th class="num">汇率</th><th>生效日期</th><th>录入人</th><th>录入时间</th></tr></thead><tbody>
         ${(S.meta.fx || []).map(f => `<tr><td>${esc(f.pair)}</td><td class="num">${f.rate}</td><td>${esc(f.effective_date)}</td><td>${esc(f.operator || '')}</td><td class="mini">${esc((f.created_at || '').slice(0, 16))}</td></tr>`).join('')}
       </tbody></table></div>
@@ -581,6 +598,7 @@ function paneOverview() {
         <button class="btn sm" data-act="fx-save">保存</button>
       </div>
       <div class="note">期间指标采用期末生效汇率，月度趋势统一采用最新已生效汇率。</div>
+      ${restrictedMaintenance()}
   </details>
   </section>
 
@@ -593,159 +611,143 @@ function paneOverview() {
   </div>
   <div class="card dashboard-card">
     <h3>异常提醒 · 安全线与未来三个月击穿预警 <span>预测仅供参考 · 大额及净流出阈值未配置</span></h3>
-    ${below.length ? `<div class="banner warn"><b>${below.length} 家公司可用资金低于已设置安全线：</b>${below.map(x => `${esc(x.e)} 缺口 ${big(-x.gap)}`).join(' · ')}；请核对账户、余额时点和汇率。</div>` : '<div class="note">未显示安全线缺口不代表数据完整或所有公司安全；未设置安全线的公司无法判断。</div>'}
+    ${below.length ? `<div class="banner warn"><b>${below.length} 家公司可用资金低于当前安全线：</b>${below.map(x => `${esc(x.e)} 缺口 ${big(-x.gap)}`).join(' · ')}。请核对账户、余额时点和汇率。</div>` : '<div class="note">余额和安全线均有数据的公司参与判断。</div>'}
     <div class="decision-list">${forecastRisks.length ? forecastRisks.slice(0, 4).map(x => `<div class="decision-row"><div><a href="#" data-act="jumpEnt" data-e="${esc(x.e)}"><strong>${esc(x.e)}</strong></a><div class="mini">预计 ${esc(x.wl.breachMonth)} 跌破 · 最低水位 ${big(x.wl.minLevel)}</div></div><span class="status">${x.wl.extrapolated ? '含历史外推' : '已审批计划推算'}</span></div>`).join('') : '<div class="note">暂无可展示的预计跌破记录，请先核对计划和数据完整性。</div>'}</div>
-    ${alerts.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>公司</th><th class="num">可用资金</th><th class="num">安全线（万元）</th><th class="num">安全垫 / 缺口</th><th>状态</th>
+    ${alerts.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>公司</th><th class="num">可用资金</th><th class="num">安全线（万元）</th><th class="num">当前安全垫 / 缺口</th><th>状态</th>
       <th class="num">未来三月净流</th><th class="num">三月最低水位</th><th>击穿预警</th></tr></thead><tbody>
-      ${alerts.map(x => { const wl = wlMap[x.e] || {}; const n3 = wl.net3 || 0;
+      ${alerts.map(x => { const { wl } = x; const n3 = wl.net3;
         return `<tr class="${x.gap < 0 ? 'alert' : ''}">
-        <td><a href="#" data-act="jumpEnt" data-e="${esc(x.e)}">${esc(x.e)}</a></td><td class="num">${x.known ? big(x.av) : '—'}</td>
-        <td class="num"><input class="mono" style="width:76px;text-align:right;border:1px solid #E5E7EB;border-radius:4px;padding:1px 4px"
-          data-act="safe" data-e="${esc(x.e)}" step="1" value="${Math.round(x.line / 10000)}">${x.set ? '' : ' <span class="mini">建议</span>'}</td>
-        <td class="num ${x.known && x.gap < 0 ? 'out' : ''}">${!x.known ? '—' : x.gap < 0 ? '−' + big(-x.gap) : '+' + big(x.gap)}</td>
-        <td>${!x.known ? '<span class="chip">余额待核对</span>' : x.gap < 0 ? '<span class="chip pending">低于安全线</span>' : '<span class="chip">高于安全线 · 仍需核对</span>'}</td>
-        <td class="num ${n3 >= 0 ? 'in' : 'out'}">${(n3 >= 0 ? '+' : '−') + big(Math.abs(n3))}</td>
-        <td class="num">${wl.minLevel == null ? '—' : big(wl.minLevel)}</td>
-        <td>${wl.breachMonth ? `<span class="chip pending">${esc(wl.breachMonth)} 击穿</span>` : (wl.minLevel == null ? '<span class="mini">无预测</span>' : '<span class="chip matched">三个月内安全</span>')}</td></tr>`; }).join('')}
+        <td><a href="#" data-act="jumpEnt" data-e="${esc(x.e)}">${esc(x.e)}</a></td><td class="num">${big(x.av)}</td>
+        <td class="num"><input class="mono overview-safe-input" type="number" min="0" step="any"
+          aria-label="${esc(x.e)}人工安全线，万元" data-act="safe" data-e="${esc(x.e)}" value="${wl.manual == null ? '' : wl.manual / 10000}">
+          <span class="mini">${wl.manual ? '人工' : '未设置'}</span></td>
+        <td class="num ${x.gap < 0 ? 'out' : ''}">${x.gap == null ? '—' : x.gap < 0 ? '−' + big(-x.gap) : '+' + big(x.gap)}</td>
+        <td>${!wl.complete ? '<span class="chip">余额待核对</span>' : wl.line == null ? '<span class="chip">未设安全线</span>' : x.gap < 0 ? '<span class="chip pending">低于安全线</span>' : '<span class="chip">达到安全线</span>'}</td>
+        <td class="num ${n3 == null ? '' : n3 >= 0 ? 'in' : 'out'}">${n3 == null ? '—' : (n3 >= 0 ? '+' : '−') + big(Math.abs(n3))}</td>
+        <td class="num">${wl.minLevel == null ? '—' : big(wl.minLevel)}${wl.minLevel != null && !wl.netsReady ? ' · 部分月' : ''}</td>
+        <td>${wl.breachMonth ? `<span class="chip pending">${esc(wl.breachMonth)} 击穿</span>` : wl.line == null ? '<span class="mini">未设安全线</span>' : (!wl.complete || wl.minLevel == null || !wl.netsReady ? '<span class="mini">待补预测或余额</span>' : '<span class="chip matched">预测未跌破</span>')}</td></tr>`; }).join('')}
     </tbody></table></div>` : ''}
-    <div class="note">击穿预警按「当前可用 + 未来三个月净流入」逐月累加推到安全线以下的首个月份；净流入 = 已审批计划净流入 × 达成率，
-      无计划月按近 3 个月实际净流入月均外推（表中「未来三月净流」已含校准）。点公司名可进透视看逐周水位。</div>
+    <div class="note">预测预警按计划优先、缺计划用历史外推的综合月末水位判断；安全线由各公司人工设定。月末最低值不能反映月内缺口。</div>
   </div>
   </section>`;
 }
-function availOf(snap) {
-  if (!snap) return null;
-  const last = new Map();
-  (snap.rows || []).forEach(r => {
-    if (r.balance == null) return;
-    const k = r.entity + '|' + r.bank + '|' + (r.account || '');
-    const o = last.get(k);
-    if (!o || ((r.balance_date || r.txn_date) + r.id) > ((o.balance_date || o.txn_date) + o.id)) last.set(k, r);
-  });
-  let t = 0, has = false;
-  last.forEach(r => {
-    const c = ENT(r.entity).ccy || 'CNY';
-    const f = c === 'CNY' ? 1 : (snap.fx && snap.fx[c + '/CNY'] ? snap.fx[c + '/CNY'].rate : null);
-    if (f) { t += r.balance * f; has = true; }
-  });
-  return has ? t : null;
+
+function availableBalance(accounts) {
+  const known = accounts.filter(a => Number.isFinite(a.cnyAvail));
+  return {
+    value: known.length ? known.reduce((sum, a) => sum + a.cnyAvail, 0) : null,
+    count: known.length,
+    total: accounts.length
+  };
 }
 
-/* 某月的月末可用余额（按账户取 ≤ 月末的最后一条余额，折人民币） */
-function monthEndBal(rowsArr, month, fxmap) {
-  const limit = month + '-31';
-  const last = new Map();
-  rowsArr.forEach(r => {
-    const date = r.balance_date || r.txn_date;
-    if (r.balance == null || date > limit) return;
-    const k = r.entity + '|' + r.bank + '|' + (r.account || '');
-    const o = last.get(k);
-    if (!o || (date + r.id) > ((o.balance_date || o.txn_date) + o.id)) last.set(k, r);
-  });
-  let t = 0, has = false;
-  last.forEach(r => {
-    const c = ENT(r.entity).ccy || 'CNY';
-    const f = c === 'CNY' ? 1 : (fxmap && fxmap[c + '/CNY'] ? fxmap[c + '/CNY'].rate : null);
-    if (f) { t += r.balance * f; has = true; }
-  });
-  return has ? t : null;
-}
-/* 水位序列：最近 N 个实际月 + 未来 3 期
-   未来三月净流 = 已审批计划净流入 × 12 个月达成率（无计划月按历史外推，并标注）
-   主体数据停在几个月前时，中间空月按同一净流补推算（gapMonths），只把最近 3 个月作为报告期 */
+const forecastMonthIndex = m => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7));
+const waterlineSource = {
+  plan: '已审批计划',
+  trend: '缺计划 / 历史线性外推',
+  mean: '缺计划 / 历史月均外推',
+  missing: '待补计划或历史流水'
+};
+
+/* 按所选期间最近确认流水月作为基期。集团视图先补至集团最近流水月。 */
 function waterline(e, n, end) {
   const full = S.full || S.snap;
-  const timeline = (full.rows || []).filter(r => !end || r.txn_date.slice(0, 7) <= end);
-  const rs = timeline.filter(r => r.entity === e);
   const balanceSnap = end ? S.snap : full;
-  const fxmap = balanceSnap.fx || {};
-  const months = Array.from(new Set(rs.map(r => r.txn_date.slice(0, 7)))).sort();
-  const actMonths = months.slice(-(n || 8));
-  // 水位口径＝月末可用：余额 − 该主体自动识别受限（与 KPI「当前可用」同口径）
-  const restE = (((balanceSnap.restricted || {}).accounts) || [])
-    .filter(a => a.entity === e).reduce((s, a) => s + (a.amt || 0), 0);
-  const act = actMonths.map(m => { const v = monthEndBal(rs, m, fxmap); return v == null ? null : v - restE; });
-  const plans = (full.plans || []).filter(p => p.entity === e);
-  const lastM = actMonths[actMonths.length - 1] || (S.snap.end || '');
-  // 全量流水里的最新月：主体自己的数据停在更早时，预测从最新月往后接
-  const globalLast = timeline.reduce((mx, r) => {
-    const mm = r.txn_date.slice(0, 7);
-    return mm > mx ? mm : mx;
-  }, '');
-  const anchor = [lastM, globalLast].filter(Boolean).sort().pop() || lastM;
-  const future = [], futureGap = [];
-  let cur = lastM;
-  if (cur && act.some(Number.isFinite)) {
-    while (anchor && cur < anchor) { cur = shiftMonth(cur.slice(0, 7), 1).slice(0, 7); future.push(cur); futureGap.push(true); }
-    for (let i = 0; i < 3; i++) { cur = shiftMonth(cur.slice(0, 7), 1).slice(0, 7); future.push(cur); futureGap.push(false); }
+  const records = (full.rows || []).filter(r => r.entity === e);
+  const observed = records.filter(r => !end || r.txn_date.slice(0, 7) <= end);
+  const months = [...new Set(observed.map(r => r.txn_date.slice(0, 7)))].sort();
+  const lastM = months.at(-1);
+  const actMonths = months.slice(-n);
+  const getAvailable = m => availableBalance(accountRows(balanceSnap, m, records, e));
+  const allBalances = actMonths.map(getAvailable);
+  const act = allBalances.map(b => b.value);
+  const balance = allBalances.at(-1) || availableBalance([]);
+  const plans = grp(managementFlows((full.plans || []).filter(p => p.entity === e)), p => p.period);
+  const ccy = ENT(e).ccy || 'CNY';
+  const rate = ccy === 'CNY' ? 1 : balanceSnap.fx?.[ccy + '/CNY']?.rate;
+  const missingRate = !(rate > 0);
+  const history = new Map();
+  if (!missingRate) {
+    for (const [month, rr] of Object.entries(grp(observed, r => r.txn_date.slice(0, 7)))) {
+      const normalized = managementFlows(rr).map(r => {
+        const native = Number.isFinite(r.amount) ? r.amount : ccy === 'CNY' ? r.amt_cny : null;
+        const amount = Number.isFinite(native) ? (r.is_offset || r.offset_of ? -Math.abs(native) : native) * rate : null;
+        return { ...r, amt_cny: amount };
+      });
+      if (normalized.every(r => Number.isFinite(r.amt_cny))) history.set(month, agg(normalized));
+    }
   }
-  const nonInt = rs.filter(r => !isInt(r));
-  const netOf = list => list.reduce((s, r) => s + (r.direction === '收' ? cny(r) : -cny(r)), 0);
-  const monthNet = m => netOf(nonInt.filter(r => r.txn_date.slice(0, 7) === m));
-  const planNetOf = m => plans.filter(p => p.period === m)
-    .reduce((s, p) => s + (p.direction === '流入' ? p.amount : -p.amount), 0);
-  // 12 个月达成率校准：近 12 个月实际净流入 / 同期计划净流入
-  const hist12 = months.filter(m => m <= lastM).slice(-12);
-  const act12 = hist12.reduce((s, m) => s + monthNet(m), 0);
-  const plan12 = hist12.reduce((s, m) => s + planNetOf(m), 0);
-  const planMonths = hist12.filter(m => plans.some(p => p.period === m));
-  let k = 1, kNote = '近 12 个月没有已审批计划，达成率按 100% 不校准';
-  if (planMonths.length < 3) {
-    kNote = '近 12 个月只有 ' + planMonths.length + ' 个月有已审批计划，样本不足 3 个月，达成率按 100% 不校准';
-  } else if (plan12 > 0 && act12 > 0) {
-    k = Math.max(0.2, Math.min(1.5, act12 / plan12));
-    kNote = '近 12 个月实际净流入 ' + big(act12) + ' / 计划 ' + big(plan12) + '，达成率 ' + (k * 100).toFixed(0) + '%';
-  } else if (plan12 > 0) {
-    kNote = '近 12 个月计划净流入 ' + big(plan12) + '、实际为负或零，达成率按 100% 不校准';
+
+  const planNetAt = m => plans[m]?.reduce((sum, p) => sum + (p.direction === '流入' ? p.amount : -p.amount), 0) ?? null;
+  const matched = lastM ? [...history.keys()].filter(m =>
+    forecastMonthIndex(lastM) - forecastMonthIndex(m) < 12 && plans[m]) : [];
+  const act12 = matched.reduce((sum, m) => sum + history.get(m).net, 0);
+  const plan12 = matched.reduce((sum, m) => sum + planNetAt(m), 0);
+  const calibrated = matched.length >= 3 && plan12 > 0 && act12 > 0;
+  const k = calibrated ? Math.max(0.2, Math.min(1.5, act12 / plan12)) : 1;
+  const kNote = calibrated
+    ? `近 12 个月内 ${matched.length} 个可比月，实际净流量 ${big(act12)} ÷ 计划净流量 ${big(plan12)}，采用 ${(k * 100).toFixed(0)}%（校准范围 20%–150%）。`
+    : `近 12 个月有 ${matched.length} 个可比月。至少 3 个月且同期实际和计划净流量合计均为正时校准。`;
+
+  const recent = lastM ? [2, 1, 0].map(i => shiftMonth(lastM, -i).slice(0, 7))
+    .filter(m => history.has(m)) : [];
+  const meanNet = recent.length ? recent.reduce((sum, m) => sum + history.get(m).net, 0) / recent.length : null;
+  const lastIndex = lastM ? forecastMonthIndex(lastM) : 0;
+  const xs = recent.map(m => forecastMonthIndex(m) - lastIndex);
+  const meanX = xs.length ? xs.reduce((sum, x) => sum + x, 0) / xs.length : 0;
+  const slope = xs.length >= 3 ? xs.reduce((sum, x, i) => sum + (x - meanX) * (history.get(recent[i]).net - meanNet), 0) /
+    xs.reduce((sum, x) => sum + (x - meanX) ** 2, 0) : 0;
+  const historySource = xs.length >= 3 ? 'trend' : recent.length ? 'mean' : 'missing';
+
+  const latest = (full.months || []).filter(m => !end || m <= end).at(-1);
+  const firstPlan = Object.keys(plans).sort()[0];
+  const anchor = end ? (lastM || (firstPlan && shiftMonth(firstPlan, -1).slice(0, 7)) || end)
+    : ([latest, lastM].filter(Boolean).sort().at(-1) || (firstPlan && shiftMonth(firstPlan, -1).slice(0, 7)));
+  const forecast = [];
+  const cents = value => Math.round(value * 100) / 100;
+  const advance = (previous, net) => previous == null || net == null ? null : cents(previous + net);
+  let run = balance.value, planRun = balance.value, historyRun = balance.value;
+  let cur = lastM || anchor;
+  if (cur && anchor && (lastM || firstPlan)) {
+    const lastForecastMonth = shiftMonth(anchor, 3).slice(0, 7);
+    while (cur < lastForecastMonth) {
+      cur = shiftMonth(cur, 1).slice(0, 7);
+      const plan = planNetAt(cur);
+      const source = plan == null ? historySource : 'plan';
+      const historyNet = meanNet == null ? null : cents(meanNet + slope * (forecastMonthIndex(cur) - lastIndex - meanX));
+      const planNet = plan == null ? null : cents(plan * k);
+      const planOut = plans[cur]?.filter(p => p.direction === '流出').reduce((sum, p) => sum + p.amount, 0) ?? null;
+      const net = planNet ?? historyNet;
+      run = advance(run, net);
+      planRun = advance(planRun, planNet);
+      historyRun = advance(historyRun, historyNet);
+      forecast.push({ month: cur, plan, planOut, source, net, level: run,
+        planNet, historyNet, planLevel: planRun, historyLevel: historyRun });
+    }
   }
-  // 历史外推基线：近 3 个月实际净流入月均
-  const last3 = hist12.slice(-3);
-  const histMean = last3.length ? last3.reduce((s, m) => s + monthNet(m), 0) / last3.length : 0;
-  const base = act.slice().reverse().find(v => v != null) || 0;
-  let run = base, extrapolated = false;
-  const fc = new Array(actMonths.length).fill(null);
-  const planNet = [], fcNet = [], hasPlanArr = [];
-  future.forEach(m => {
-    const has = plans.some(p => p.period === m);
-    const pn = planNetOf(m);
-    const v = has ? pn * k : histMean * k;
-    if (!has) extrapolated = true;
-    planNet.push(has ? pn : null);
-    fcNet.push(v);
-    hasPlanArr.push(has);
-    run += v;
-    fc.push(run);
-  });
-  // 报告期 = 最近 3 个月（不含补空的中间月）
-  const repIdx = future.map((m, i) => i).slice(-3);      // 报告期：接在实际月之后的最近三个月（跳过补空月）
-  const reportMonths = repIdx.map(i => future[i]);
-  const repVals = repIdx.map(i => fc[actMonths.length + i]);
-  const repNet = repIdx.map(i => fcNet[i]);
-  const net3 = repNet.reduce((s, v) => s + v, 0);
-  const line = isSafeSet(e) ? safeLine(e) : 0;
-  const minLevel = repVals.length ? Math.min(...repVals) : null;
-  const minIdx = repVals.length ? repVals.indexOf(minLevel) : -1;
-  let breachIdx = -1;
-  repVals.forEach((v, i) => { if (breachIdx < 0 && line > 0 && v < line) breachIdx = i; });
-  // 逐周水位：报告月净流按 4.345 周摊
-  const weeks = [];
-  let wRun = repIdx.length ? (fc[actMonths.length + repIdx[0] - 1] || base) : base;
-  reportMonths.forEach((m, i) => {
-    const step = (repNet[i] || 0) / 4.345;
-    for (let w = 1; w <= 4; w++) { wRun += step * 1.086; weeks.push({ m, w, v: wRun }); }
-  });
-  const weekMin = weeks.length ? weeks.reduce((a, b) => (b.v < a.v ? b : a)) : null;
-  // 覆盖月数：当前可用 / 近 3 个月月均流出的绝对值
-  const out3 = last3.map(m => nonInt.filter(r => r.txn_date.slice(0, 7) === m && r.direction === '支')
-    .reduce((s, r) => s + cny(r), 0));
-  const outAvg = out3.length ? out3.reduce((s, v) => s + v, 0) / out3.length : 0;
-  const cover = outAvg > 0 ? base / outAvg : null;
+  const report = forecast.slice(-3);
+  const netsReady = report.length === 3 && report.every(r => r.net != null);
+  const net3 = netsReady ? cents(report.reduce((sum, r) => sum + r.net, 0)) : null;
+  const levels = report.filter(r => r.level != null);
+  const min = levels.reduce((lowest, r) => lowest == null || r.level < lowest.level ? r : lowest, null);
+  const weeks = levels.flatMap(r => [1, 2, 3, 4].map(week => ({ month: r.month, week, level: r.level - r.net * (1 - week / 4) })));
+  const weekMin = weeks.reduce((lowest, r) => lowest == null || r.level < lowest.level ? r : lowest, null);
+
+  const manual = manualSafeLine(e);
+  const line = manual;
+  const complete = balance.count > 0 && balance.count === balance.total;
+  const breach = complete && line != null ? levels.find(r => r.level < line) : null;
+
+  const preceding = lastM ? [3, 2, 1].map(i => shiftMonth(lastM, -i).slice(0, 7))
+    .filter(m => history.has(m)) : [];
+  const burnMonths = preceding.length ? preceding : recent;
+  const burn = burnMonths.length ? Math.max(0, -burnMonths.reduce((sum, m) => sum + history.get(m).net, 0) / burnMonths.length) : null;
   return {
-    months: actMonths.concat(future), act, fc, lastM, anchor, future: reportMonths, gap: Math.max(0, future.length - 3),
-    hasPlan: repIdx.some(i => hasPlanArr[i]), base, k, kNote,
-    planNet: repIdx.map(i => planNet[i]), fcNet: repNet, planFlags: repIdx.map(i => hasPlanArr[i]),
-    net3, extrapolated, line, minLevel, minMonth: minIdx >= 0 ? reportMonths[minIdx] : null,
-    breachMonth: breachIdx >= 0 ? reportMonths[breachIdx] : null, weeks, weekMin, cover
+    months: actMonths.concat(forecast.map(r => r.month)), act, forecast, report, lastM, anchor, balance, complete,
+    k, kNote, net3, minLevel: min?.level ?? null, minMonth: min?.month, weekMin,
+    breachMonth: breach?.month, extrapolated: report.some(r => r.source === 'trend' || r.source === 'mean'),
+    line, manual, netsReady, recent, burn, burnMonths,
+    missingRate, pending: balanceSnap.pending || 0
   };
 }
 
@@ -757,7 +759,7 @@ function entityWaterfall(e) {
   const rs = (((S.full || S.snap) || {}).rows || []).filter(r => r.entity === e);
   const months = Array.from(new Set(rs.map(r => (r.txn_date || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort();
   if (!months.length) return '<div class="card empty">暂无已确认流水，无法展示收支结构瀑布。</div>';
-  const end = months.includes(S.waterEnd) ? S.waterEnd : months[months.length - 1];
+  const end = months.includes(S.waterEnd) ? S.waterEnd : months.includes(S.snap?.end) ? S.snap.end : months.at(-1);
   const mode = S.waterMode || 'month';
   const start = mode === 'range' && months.includes(S.waterStart) ? S.waterStart : end;
   const opts = val => months.map(m => `<option value="${esc(m)}"${m === val ? ' selected' : ''}>${esc(m)}</option>`).join('');
@@ -768,7 +770,7 @@ function entityWaterfall(e) {
   </div>`;
   const currency = ENT(e).ccy || 'CNY';
   const prefix = `<div class="card dashboard-card dashboard-risk"><div class="dashboard-heading"><div><h3>收支结构瀑布</h3>
-    <p>已确认流水 · ${esc(start === end ? start : start + ' 至 ' + end)} · 公司原币 ${esc(currency)}</p></div>${controls}</div>`;
+    <p>已确认流水 · ${esc(start === end ? start : start + ' 至 ' + end)} · 公司原币 ${esc(currency)} · 点击活动柱查看流水</p></div>${controls}</div>`;
   if (start > end) return prefix + '<div class="empty">起始月不能晚于结束月，请调整时间。</div></div>';
   const selected = rs.filter(r => r.txn_date && r.txn_date.slice(0, 7) >= start && r.txn_date.slice(0, 7) <= end);
   if (!selected.length) return prefix + '<div class="empty">所选期间没有已确认流水；不能视为零收支。</div></div>';
@@ -778,19 +780,20 @@ function entityWaterfall(e) {
     const raw = Number.isFinite(r.amount) ? r.amount : currency === 'CNY' ? r.amt_cny : null;
     if (!Number.isFinite(raw)) return prefix + '<div class="empty">所选期间有流水缺少原币金额，无法汇总收支。</div></div>';
     const amount = (r.is_offset || r.offset_of) ? -Math.abs(raw) : raw;
-    const name = flowActivity(r) + (r.direction === '收' ? '流入' : '流出');
+    const name = isWealthTransfer(r) ? (r.direction === '收' ? '理财赎回' : '理财申购')
+      : flowActivity(r) + (r.direction === '收' ? '流入' : '流出');
     by.set(name, (by.get(name) || 0) + (r.direction === '收' ? amount : -amount));
   }
-  const items = Array.from(by, ([name, v]) => ({ name, v }));
-  const net = items.reduce((sum, item) => sum + item.v, 0);
-  const first = start + '-01', limit = end + '-31', opening = new Map(), ending = new Map();
-  rs.forEach(r => {
-    const d = r.balance_date || r.txn_date;
-    if (!Number.isFinite(r.balance) || !d || d > limit) return;
-    const key = accountKey(r);
-    if (newerBalance(r, ending.get(key))) ending.set(key, r);
-    if (d < first && newerBalance(r, opening.get(key))) opening.set(key, r);
+  const items = Array.from(by, ([name, v]) => {
+    const match = /^(.*)(流入|流出)$/.exec(name);
+    return { name, v, adjustment: name === '理财赎回' || name === '理财申购',
+      drill: match && L1_LIST.includes(match[1]) ? { activity: match[1], direction: match[2] === '流入' ? '收' : '支', start, end } : null };
   });
+  const net = items.reduce((sum, item) => sum + item.v, 0);
+  const opening = accountBalancesAt(rs, shiftMonth(start, -1).slice(0, 7));
+  const ending = accountBalancesAt(rs, end);
+  const estimateNote = [...opening.values(), ...ending.values()].some(r => r.balance_estimated)
+    ? '部分账户余额由次月首笔流水倒推。' : '';
   const activity = new Map();
   for (const row of selected) {
     const key = accountKey(row);
@@ -817,21 +820,62 @@ function entityWaterfall(e) {
   const sum = map => Array.from(map.values()).reduce((n, x) => n + x.balance, 0);
   const begin = sum(opening), finish = sum(ending), delta = finish - begin - net;
   if (Math.abs(delta) > 0.005) items.push({ name: '未解释变动', v: delta, adjustment: true });
-  return prefix + svgWaterfall(begin, items, finish) + `<div class="note">期初与期末分别取账户最后已知余额，可能早于边界日。同一银行的未补登记录按银行汇总。未解释变动 ${yuan2(delta)} ${esc(currency)}。</div></div>`;
+  return prefix + svgWaterfall(begin, items, finish) + `<div class="note">基于银行余额勾稽，理财划转单列。${estimateNote}期初或期末余额可能沿用前次记录。未解释变动 ${yuan2(delta)} ${esc(currency)}。</div></div>`;
 }
-function burnSummary(e, acc) {
-  const end = (S.snap && S.snap.end) || '';
-  if (!/^\d{4}-\d{2}$/.test(end)) return '<div class="card"><h3>可支撑月数</h3><div class="empty">无法确定基准月份。</div></div>';
-  const [year, month] = end.split('-').map(Number);
-  const list = [3, 2, 1].map(n => { const d = new Date(Date.UTC(year, month - 1 - n, 1)); return d.toISOString().slice(0, 7); });
-  const full = S.full || S.snap;
-  const hist = (full.rows || []).filter(r => r.entity === e && list.includes((r.txn_date || '').slice(0, 7)));
-  const prefix = `<div class="card"><h3>可支撑月数 <span>报告月之前 3 个自然月（${list[0]} 至 ${list[2]}）· 含内部往来</span></h3>`;
-  if ((ENT(e).ccy || 'CNY') !== 'CNY' || (full.pending || 0) || !acc.length || acc.some(a => a.cnyAvail == null) || list.some(m => !hist.some(r => r.txn_date.slice(0, 7) === m))) return prefix + '<div class="empty">历史月份、账户余额、待确认流水或汇率需核对，暂无法计算。</div></div>';
-  const a = agg(hist), burn = Math.max(0, (a.outflow - a.inflow) / 3);
-  const avail = acc.reduce((s, a) => s + a.cnyAvail, 0);
-  const value = avail < 0 ? '资金缺口' : burn === 0 ? '不适用：近 3 月无平均净流出' : (avail / burn).toFixed(1) + ' 个月';
-  return prefix + `<div class="kpi"><div class="v">${esc(value)}</div><span class="s">月均净流出 ${big(burn)} 元 · 固定三个月暂行口径</span></div><div class="note">基于已导入、已确认流水，不能证明流水完整；历史平均不等于未来预测。公司目标月数尚未配置，暂不判断黄绿状态。</div></div>`;
+function burnSummary(wl) {
+  const { burn, burnMonths, balance, lastM, complete, pending, missingRate } = wl;
+  const unit = burn != null && balance.value != null && (burn > 0 || balance.value <= 0) ? '个月' : '';
+  const value = missingRate ? '待补期末汇率' : balance.value == null ? '待补可用余额' : burn == null ? '待补历史流水'
+    : unit ? (burn ? Math.max(0, balance.value) / burn : 0).toFixed(1) : '近期无平均净流出';
+  const basis = burnMonths.length ? burnMonths.join('、') + ' · ' + burnMonths.length + ' 个有数据月' : '暂无可用样本';
+  const caution = [burnMonths.length < 3 && burnMonths.length > 0 ? '样本不足三个月，按已有月份暂估。' : '',
+    burnMonths.includes(lastM) ? '仅有基准月流水时采用基准月暂估。' : '',
+    balance.count && !complete ? `余额覆盖 ${balance.count}/${balance.total} 个账户，按可见余额暂估。` : '',
+    pending ? `所选期间有 ${pending} 笔待确认流水，估算仅基于已确认数据。` : ''].filter(Boolean).join(' ');
+  return `<section class="company-runway" aria-labelledby="company-runway-heading">
+    <div><h4 id="company-runway-heading">可支撑月数</h4>
+      <div class="company-runway-value">${esc(value)}${unit ? ` <small>${unit}</small>` : ''}</div></div>
+    <div><p>月均净流出 ${esc(reportAmount(burn))} · ${esc(basis)}</p>
+      <p>基期可用资金 ÷ 月均净流出。计入公司内部往来，剔除理财划转。${esc(caution)}</p></div>
+  </section>`;
+}
+
+function companyWaterline(e, wl) {
+  const { balance, line, manual, complete } = wl;
+  const forecasts = wl.report;
+  const fmt = v => v == null ? '—' : (v > 0 ? '+' : '') + big(v);
+  const actualCount = wl.act.filter(Number.isFinite).length;
+  const range = forecasts.length ? `${forecasts[0].month} 至 ${forecasts.at(-1).month} · 人民币` : '人民币';
+  return `<div class="waterline-plot">
+    <h3>未来三个月资金水位推算 <span>${range}</span></h3>
+    ${actualCount ? svgWaterline(wl) : `<div class="empty">${wl.missingRate ? '缺少所选期间期末汇率，暂无法折算水位。' : '缺少实际余额，暂无法画出期末水位。'}</div>`}
+    <div class="company-safety">
+      <div><strong>最低资金缓冲 · ${line == null ? '未设置' : '人工设定'}</strong>
+        <p>${line == null ? '设置后可比较预测月末水位与安全线。' : '当前安全线 ' + esc(reportAmount(line))}</p></div>
+      <div class="chart-filters">
+        ${chartFilter('安全线（万元）', `<input type="number" min="0.000001" step="any" id="company-safety-input" value="${manual == null ? '' : manual / 10000}">`)}
+        <button type="button" class="btn sm" data-act="safe-save" data-e="${esc(e)}">保存人工值</button>
+        ${manual ? `<button type="button" class="btn ghost sm" data-act="safe-system" data-e="${esc(e)}">清除安全线</button>` : ''}
+      </div>
+      <p class="note">逐月按流入减流出推算期末可用资金，取未来三个月月末最低值；月内最低余额可能更低。安全线是独立设定的最低资金缓冲。</p>
+    </div>
+    <div class="kpis forecast-kpis">
+      ${kpi('未来三月综合净流量', fmt(wl.net3), wl.net3 == null ? '' : '元', '<span class="s">计划优先，缺计划用历史外推</span>', wl.net3 == null ? '' : wl.net3 >= 0 ? 'in' : 'out')}
+      ${kpi('三个月综合最低水位', big(wl.minLevel), wl.minLevel == null ? '' : '元', `<span class="s">${wl.minMonth ? wl.minMonth + ' 末' : '待补预测'}${wl.minMonth && !wl.netsReady ? ' · 部分月份' : ''}${!complete && balance.count ? ' · 暂估' : ''}</span>`, wl.breachMonth ? 'warnline' : '')}
+    </div>
+    ${forecasts.length ? `<div class="note">
+      ${wl.lastM ? `基准 ${wl.lastM} 期末可用 ${esc(reportAmount(balance.value))}。` : ''}
+      ${!complete && balance.count ? `余额覆盖 ${balance.count}/${balance.total} 个账户，预测水位为暂估。` : ''}
+      两条线以同一实际余额起算。计划预测使用原计划净流量 × ${(wl.k * 100).toFixed(0)}%，遇缺计划月后期末水位留空。
+      历史外推使用近三个自然月的实际净流量拟合趋势，样本不足时以已有月均推算。
+      ${esc(wl.kNote)}
+      公司口径计入内部往来，剔除理财划转。历史水位按所选期间受限金额与汇率估算。
+      图中预计三月最低水位为三个综合预测月末余额的最低值，仅供参考，不作为安全缓冲线或跌破预警阈值。
+      ${wl.weekMin ? `按月净流量均摊四周，周末最低水位 ${esc(reportAmount(wl.weekMin.level))}（${wl.weekMin.month} 第 ${wl.weekMin.week} 周）。` : ''}
+      ${wl.breachMonth ? `<strong class="out">综合预测 ${wl.breachMonth} 末跌破人工安全线。</strong>` : ''}
+    </div>` : ''}
+    ${burnSummary(wl)}
+  </div>`;
 }
 
 function structureChart(list, bySubject) {
@@ -863,17 +907,20 @@ function structureChart(list, bySubject) {
 
 function paneEntity() {
   const e = S.entity === 'ALL' ? (E()[0] || {}).short : S.entity;
-  const all = rows().filter(r => r.entity === e);
+  const raw = rows().filter(r => r.entity === e);
+  const all = managementFlows(raw);
+  const wealth = agg(raw.filter(isWealthTransfer));
   const a = agg(all);
   const intAll = all.filter(isInt);
   const intCnt = intAll.length, intAmt = intAll.reduce((s, r) => s + cny(r), 0);
-  const prevRows = S.prev ? S.prev.rows.filter(r => r.entity === e) : [];
+  const prevRows = S.prev ? managementFlows(S.prev.rows).filter(r => r.entity === e) : [];
   const prev = S.prev && prevRows.length && all.length && !S.prev.pending && !(S.prev.missingFx || []).length && !S.snap.pending && !(S.snap.missingFx || []).length ? agg(prevRows) : null;
   const acc = accountRows().filter(o => o.entity === e);
-  const avail = acc.reduce((s, o) => s + (o.cnyAvail || 0), 0);
-  const hasLine = isSafeSet(e), line = hasLine ? safeLine(e) : 0;
-  const hasBalance = acc.length > 0 && acc.every(o => o.cnyAvail != null);
-  const gap = hasLine && hasBalance ? avail - line : null;
+  const wl = waterline(e, 8, S.snap.end);
+  const avail = wl.balance.value;
+  const autoRestricted = acc.reduce((s, o) => s + (o.autoRestricted || 0), 0);
+  const manualRestricted = acc.reduce((s, o) => s + o.restricted * (o.fx || 1), 0);
+  const gap = wl.line != null && wl.complete ? avail - wl.line : null;
   const info = ENT(e);
   return `
   <div class="pane-title dashboard-title"><h2>公司资金透视</h2><span>${esc(info.name || e)} · 已确认流水 · 含内部往来 ${intCnt} 笔 / ${big(intAmt)} 元</span></div>
@@ -884,48 +931,24 @@ function paneEntity() {
     <div class="chart-filters">
       ${chartFilter('公司', `<select data-act="entity">${entityOptions(e)}</select>`)}
       ${chartPeriod()}
-      ${chartFilter('安全线（万元）', `<input type="number" step="1" data-act="safe" data-e="${esc(e)}" value="${Math.round(line / 10000)}">`)}
     </div>
   </div>
   ${acc.length === 0 && info.pending ? `<div class="banner info"><span class="ic">i</span><div>该主体在样表出现但未进账户主数据，需补登开户行/账号后再接入流水。</div></div>` : ''}
 
   <div class="kpis">
-    ${kpi('可用资金', big(avail), '元', periodChange(null, null) + `<span class="s"> · ${acc.length} 个账户</span>`, 'okline')}
-    ${kpi('受限资金（自动）', big(acc.reduce((s, o) => s + (o.autoRestricted || 0), 0)), '元',
-      periodChange(null, null) + `<span class="s"> · ${(restrictedData().accounts || []).filter(a => a.entity === e).length} 个账户 · 人工补录 ${big(acc.reduce((s, o) => s + o.restricted * (o.fx || 1), 0))}</span>`, 'warnline')}
+    ${kpi('可用资金', big(avail), avail == null ? '' : '元', `<span class="s">${wl.lastM ? '截至 ' + wl.lastM + ' · ' : ''}余额覆盖 ${wl.balance.count}/${wl.balance.total} 个账户</span>`, 'okline')}
+    ${autoRestricted > 0 ? kpi('受限资金（自动）', big(autoRestricted), '元',
+      periodChange(null, null) + `<span class="s">${manualRestricted > 0 ? ' · 人工补录 ' + big(manualRestricted) : ''}</span>`, 'warnline') : ''}
     ${kpi('现金流入', big(a.inflow), '元', periodChange(a.inflow, prev && prev.inflow), 'in')}
     ${kpi('现金流出', big(a.outflow), '元', periodChange(a.outflow, prev && prev.outflow), 'out')}
     ${kpi('净流量', (a.net >= 0 ? '+' : '−') + big(Math.abs(a.net)), '元', periodChange(a.net, prev && prev.net) + `<span class="s"> · ${a.cnt} 笔</span>`, a.net >= 0 ? 'in' : 'out')}
-    ${kpi('安全垫 / 缺口', gap == null ? '—' : (gap >= 0 ? '+' : '−') + big(Math.abs(gap)), '元', gap == null ? '<span class="s">安全线或账户余额待核对</span>' : periodChange(null, null) + '<span class="s"> · 可用资金 − 安全线</span>', gap != null && gap < 0 ? 'out' : '')}
+    ${kpi('当前安全垫 / 缺口', gap == null ? '—' : (gap >= 0 ? '+' : '−') + big(Math.abs(gap)), '元',
+      gap == null ? '<span class="s">安全线或账户余额待核对</span>' : '<span class="s">当前可用资金 − 人工安全线</span>',
+      gap != null && gap < 0 ? 'out' : '')}
   </div>
+  ${wealth.cnt ? `<div class="note">本期理财划转 · 申购 ${big(wealth.outflow)} 元 · 赎回 ${big(wealth.inflow)} 元。管理收支按扣除该类划转后的金额展示。</div>` : ''}
 
-  ${(() => {
-    const wl = waterline(e, 8, S.snap.end);
-    const nA = wl.act.filter(v => v != null).length, nF = wl.future.length;
-    const net3 = wl.net3;
-    const fmt = v => (v == null ? '—' : (v >= 0 ? '+' : '−') + big(Math.abs(v)));
-    const below = wl.minLevel != null && line > 0 && wl.minLevel < line;
-    return `<div class="waterline-plot">
-      <h3>未来三个月资金水位推算 <span>${wl.months[0] || '—'} 至 ${wl.months[wl.months.length - 1] || '—'} · 实际 ${nA} 期 + 预测 ${nF} 期</span></h3>
-      <div class="chips" style="margin:8px 0">${wl.future.map((m, i) => `<span class="chip ${wl.planFlags[i] ? 'matched' : 'pending'}">${esc(m)} · ${wl.planFlags[i] ? '已审批计划' : '缺计划 / 历史外推'}</span>`).join('')}</div>
-      ${nA ? svgWaterline(wl.months, wl.act, wl.fc, line) : '<div class="empty">所选期间缺少可用于预测的余额</div>'}
-      <div class="kpis forecast-kpis">
-        ${kpi('未来三月净流入', fmt(nF ? net3 : null), '元', nF ? `<span class="s">达成率 ${(wl.k * 100).toFixed(0)}%${wl.extrapolated ? ' · 含历史外推' : ''}</span>` : '<span class="s">待补余额</span>', nF ? net3 >= 0 ? 'in' : 'out' : '')}
-        ${kpi('三个月最低水位', wl.minLevel == null ? '—' : big(wl.minLevel), '元', `<span class="s">${wl.minMonth ? wl.minMonth + ' 末' : '无预测'}</span>`, below ? 'warnline' : '')}
-        ${kpi('覆盖月数', wl.cover == null ? '—' : wl.cover.toFixed(1), '个月', `<span class="s">按近 3 个月月均支出</span>`, wl.cover != null && wl.cover < 3 ? 'warnline' : '')}
-      </div>
-      ${nA ? `<div class="note">
-        <b>推算</b>：当前可用 ${big(avail)} + 未来三个月净流入 ${fmt(net3)}；
-        有计划月按「已审批计划净流入 × 达成率 ${(wl.k * 100).toFixed(0)}%」${wl.planFlags.some(f => !f) ? '，无计划月按近 3 个月实际净流入月均外推（已标注）' : ''}；
-        安全线 ${hasLine ? (line / 1e4).toFixed(1) + ' 万' : '尚未设置'}。
-        <br>历史水位按所选期间期末的受限金额估算。${esc(wl.kNote)}。
-        ${wl.minLevel == null ? '' : `预测段最低水位 <b>${big(wl.minLevel)}</b>（${wl.minMonth} 末）${wl.weekMin ? `，逐周最低 <b>${big(wl.weekMin.v)}</b>（${wl.weekMin.m} 第 ${wl.weekMin.w} 周）` : ''}。`}
-        ${wl.breachMonth ? `<b class="out">预计 ${wl.breachMonth} 末跌破安全线</b>，建议提前安排融资或压缩支出。`
-          : (!hasLine || wl.minLevel == null ? '' : '未来三个月各月末水位均在安全线之上。')}
-        ${wl.extrapolated ? '<br><b>提示：</b>标注「历史外推」的月份没有已审批计划，按近 3 个月实际净流入外推，仅供预警参考；计划审批后自动切换为计划口径。' : ''}
-      </div>` : ''}
-    </div>`;
-  })()}
+  ${companyWaterline(e, wl)}
   </div>
   </section>
 
@@ -942,12 +965,11 @@ function paneEntity() {
   <section class="dashboard-section" aria-labelledby="company-bank-heading">
   <div class="dashboard-heading"><h3 id="company-bank-heading">银行与可用资金</h3></div>
   ${bankDistribution(e, all, acc)}
-  ${burnSummary(e, acc)}
   ${restrictedCard(info.name || e, e)}
   </section>`;
 }
 function shiftMonth(m, delta) {
-  const d = new Date(m + '-01'); d.setMonth(d.getMonth() + delta);
+  const d = new Date(m + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + delta);
   return d.toISOString().slice(0, 7) + '-01';
 }
 
@@ -984,6 +1006,81 @@ function offsetOf(r) {
   return { on: on, code: (p.code || r.code || '') };
 }
 
+function flowPickOf(r) {
+  const p = S.pick[r.id];
+  return p ? { code: p.code || '', l1: p.l1 } : { code: r.code || '', l1: '' };
+}
+
+function flowL1OfRow(r) {
+  const p = flowPickOf(r), s = p.code ? smByCode(p.code) : null;
+  return (s && s.l1) || p.l1 || '经营活动';
+}
+
+function flowMatchesQuery(r, query) {
+  const terms = String(query || '').normalize('NFKC').trim().toUpperCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  const text = [r.txn_date, r.txn_time, r.bank, r.account, r.counterparty, r.cp_account,
+    r.memo, r.amount, r.direction, r.l1, r.l2, r.code].join(' ').normalize('NFKC').toUpperCase();
+  return terms.every(term => text.includes(term));
+}
+
+function flowRowHtml(r) {
+  const p = flowPickOf(r), l1 = flowL1OfRow(r), off = offsetOf(r);
+  const subs = off.on
+    ? offsetGroups(r.direction).flatMap(([, arr]) => arr).filter(s => s.l1 === l1)
+    : SUB_OPTS(l1).filter(s => l1 === '内部往来' || s.direction === r.direction || s.direction === '双向');
+  const sug = r.offset_suggest || '';
+  const groups = offsetGroups(r.direction).map(([g1, arr]) => [g1, arr.slice().sort(
+    (a, b) => (a.code === sug ? -1 : b.code === sug ? 1 : 0))]);
+  const offHit = off.on && !groups.some(([, arr]) => arr.some(s => s.code === off.code));
+  return `<tr data-flow-row="${r.id}" class="${r.status === 'confirmed' ? '' : r.modified ? 'picked' : ''}">
+      <td class="r">${esc(r.txn_date)}${r.txn_time ? `<div class="mini">${esc(r.txn_time)}</div>` : ''}</td>
+      <td class="sub">${esc(r.bank || '—')}</td>
+      <td><div>${esc(r.counterparty || '—')}</div><div class="sub">${esc((r.memo || '').slice(0, 26))}</div></td>
+      <td class="num ${r.direction === '收' ? 'in' : 'out'}">${r.direction === '收' ? '+' : '−'}${yuan(r.amount)}</td>
+      <td>${r.direction === '收' ? '流入' : '流出'}</td>
+      <td><select class="subj" data-l1="${r.id}">
+        <option value="">未指定…</option>
+        ${L1_LIST.map(x => `<option value="${x}" ${l1 === x ? 'selected' : ''}>${L1_SHORT[x]}</option>`).join('')}
+      </select></td>
+      <td><select class="subj" data-code="${r.id}">
+        <option value="">${l1 ? '未指定…' : '先选一级科目…'}</option>
+        ${subs.map(s => `<option value="${s.code}" ${p.code && (s.code === p.code || (!off.on && (smByCode(p.code) || {}).l2 === s.l2)) ? 'selected' : ''}>${off.on ? offLabel(s) : esc(s.l2)}</option>`).join('')}
+      </select></td>
+      <td>${S.offOpen.has(r.id)
+        ? `<select class="subj" data-offset="${r.id}" title="按二级科目冲减：看板按反方向 −金额抵减">
+             <option value="">取消冲减 / 不冲减</option>
+             ${groups.map(([g1, arr]) => `<optgroup label="${L1_SHORT[g1] || g1}">${arr.map(s =>
+               `<option value="${s.code}" ${off.on && off.code === s.code ? 'selected' : ''}>${offLabel(s)}${s.code === sug ? '（推测）' : ''}</option>`).join('')}</optgroup>`).join('')}
+             ${offHit ? `<option value="${off.code}" selected>${esc((smByCode(off.code) || {}).l2 || off.code)}（当前）</option>` : ''}
+           </select>`
+        : off.on
+          ? `<span class="chip manual" title="看板按反方向 −金额抵减">冲减 · ${esc((smByCode(off.code) || {}).l2 || off.code)}</span>
+             <button class="btn ghost sm" data-act="off-open" data-id="${r.id}" title="换冲减科目">改</button>
+             <button class="btn ghost sm" data-act="off-clear" data-id="${r.id}" title="取消冲减">×</button>`
+          : `<button class="btn ghost sm" data-act="off-open" data-id="${r.id}" title="按二级科目冲减：不挂原笔，反方向「−金额」抵减">冲减…</button>${sug ? `<div class="mini">推测：${esc((smByCode(sug) || {}).l2 || sug)}</div>` : ''}`}</td>
+      <td>${r.status === 'confirmed'
+      ? '<span class="chip matched">已确认</span>'
+      : r.modified ? '<span class="chip pending">未确认（已修改）</span>'
+        : (p.code ? '<span class="chip">已识别 · 待确认</span>' : '<span class="chip pending">未识别</span>')}${off.on ? ' <span class="chip manual" title="看板按反方向 −金额抵减">冲减</span>' : ''}${r.status !== 'confirmed' && r.confidence && /需人工确认/.test(r.confidence) ? `<div class="mini">${esc(r.confidence)}</div>` : ''}</td></tr>`;
+}
+
+/* 冲减仅替换当前表格行，避免整页重绘后跳回流水表顶部。 */
+function refreshFlowRow(id) {
+  const row = (S.pendingRows || []).find(r => Number(r.id) === Number(id));
+  const old = document.querySelector(`[data-flow-row="${id}"]`);
+  if (!row || !old) return false;
+  old.outerHTML = flowRowHtml(row);
+  return true;
+}
+
+function rerenderFlowReview() {
+  const box = $('#pane');
+  if (!box || S.tab !== 'in-flow' || S.flowStep !== 2) return false;
+  box.innerHTML = paneFlow();
+  return true;
+}
+
 function paneFlow() {
   const b = S.batch, step = S.flowStep;
   const ready = b.entity && b.period;
@@ -1016,16 +1113,12 @@ function paneFlow() {
     const all = S.pendingRows || [];                 // 本批全部记录（含已确认）
     const batchConfirmed = b.status === 'confirmed';
     const filter = S.flowFilter || 'un';             // un 未识别 / id 已识别 / all 全部
-    // 以「当前选择」实时判断是否已识别（下拉一选即生效，不必先保存才能点亮按钮）
-    const pickOf = r => {
-      const p = S.pick[r.id];
-      return p ? { code: p.code || '', l1: p.l1 } : { code: r.code || '', l1: '' };
-    };
-    const ident = r => !!String(pickOf(r).code || '').trim();
-    const list = all.filter(r => filter === 'all' ? true : filter === 'id' ? ident(r) : !ident(r));
+    const ident = r => !!String(flowPickOf(r).code || '').trim();
+    const scoped = all.filter(r => filter === 'all' ? true : filter === 'id' ? ident(r) : !ident(r));
+    const query = String(S.flowQuery || '').trim();
+    const list = scoped.filter(r => flowMatchesQuery(r, query));
     const nId = all.filter(ident).length, nUn = all.length - nId;
     const nTodo = all.filter(r => ident(r) && r.status !== 'confirmed').length;
-    const l1OfRow = r => { const p = pickOf(r); const s = p.code ? smByCode(p.code) : null; return (s && s.l1) || p.l1 || '经营活动'; };
     const chips = [['un', `未识别 ${nUn}`], ['id', `已识别 ${nId}`], ['all', `全部 ${all.length}`]];
     return head + `
     <div class="card">
@@ -1036,6 +1129,8 @@ function paneFlow() {
         <div class="chips">
           ${chips.map(([k, label]) => `<button class="chipbtn ${filter === k ? 'on' : ''}" data-act="flow-filter" data-f="${k}">${label}</button>`).join('')}
         </div>
+        <div class="field sm"><label>关键词定位</label><input data-flow-query value="${esc(query)}" placeholder="户名、摘要、银行、金额"></div>
+        ${query ? `<span class="mini">命中 ${list.length}/${scoped.length} 笔</span>` : ''}
         <div class="spacer"></div>
         <span class="mini" data-flow-sum>本批 ${all.length} 笔 · 已确认 ${all.filter(r => r.status === 'confirmed').length} 笔 · 待确认 ${all.filter(r => r.status !== 'confirmed').length} 笔</span>
       </div>
@@ -1043,54 +1138,13 @@ function paneFlow() {
       <div class="scroll tall"><table class="tbl"><thead><tr>
         <th>记录时间</th><th>银行</th><th>对方 / 摘要</th><th class="num">金额</th><th>方向</th>
         <th style="width:112px">一级科目</th><th style="width:190px">二级科目</th><th style="width:132px">冲减</th><th>状态</th></tr></thead><tbody>
-    ${list.slice(0, 600).map(r => {
-      const p = pickOf(r), l1 = l1OfRow(r), off = offsetOf(r);
-      const wantDir = off.on ? (r.direction === '收' ? '支' : '收') : r.direction;
-      const subs = off.on
-        ? offsetGroups(r.direction).flatMap(([, arr]) => arr).filter(s => s.l1 === l1)
-        : SUB_OPTS(l1).filter(s => l1 === '内部往来' || s.direction === r.direction || s.direction === '双向');
-      const sug = r.offset_suggest || '';
-      const groups = offsetGroups(r.direction).map(([g1, arr]) => [g1, arr.slice().sort(
-        (a, b) => (a.code === sug ? -1 : b.code === sug ? 1 : 0))]);
-      const offHit = off.on && !groups.some(([, arr]) => arr.some(s => s.code === off.code));
-      return `<tr class="${r.status === 'confirmed' ? '' : r.modified ? 'picked' : ''}">
-          <td class="r">${esc(r.txn_date)}${r.txn_time ? `<div class="mini">${esc(r.txn_time)}</div>` : ''}</td>
-          <td class="sub">${esc(r.bank || '—')}</td>
-          <td><div>${esc(r.counterparty || '—')}</div><div class="sub">${esc((r.memo || '').slice(0, 26))}</div></td>
-          <td class="num ${r.direction === '收' ? 'in' : 'out'}">${r.direction === '收' ? '+' : '−'}${yuan(r.amount)}</td>
-          <td>${r.direction === '收' ? '流入' : '流出'}</td>
-          <td><select class="subj" data-l1="${r.id}">
-            <option value="">未指定…</option>
-            ${L1_LIST.map(x => `<option value="${x}" ${l1 === x ? 'selected' : ''}>${L1_SHORT[x]}</option>`).join('')}
-          </select></td>
-          <td><select class="subj" data-code="${r.id}">
-            <option value="">${l1 ? '未指定…' : '先选一级科目…'}</option>
-            ${subs.map(s => `<option value="${s.code}" ${p.code && (s.code === p.code || (!off.on && (smByCode(p.code) || {}).l2 === s.l2)) ? 'selected' : ''}>${off.on ? offLabel(s) : esc(s.l2)}</option>`).join('')}
-          </select></td>
-          <td>${S.offOpen.has(r.id)
-            ? `<select class="subj" data-offset="${r.id}" title="按二级科目冲减：看板按反方向 −金额 抵减">
-                 <option value="">取消冲减 / 不冲减</option>
-                 ${groups.map(([g1, arr]) => `<optgroup label="${L1_SHORT[g1] || g1}">${arr.map(s =>
-                   `<option value="${s.code}" ${off.on && off.code === s.code ? 'selected' : ''}>${offLabel(s)}${s.code === sug ? '（推测）' : ''}</option>`).join('')}</optgroup>`).join('')}
-                 ${offHit ? `<option value="${off.code}" selected>${esc((smByCode(off.code) || {}).l2 || off.code)}（当前）</option>` : ''}
-               </select>`
-            : off.on
-              ? `<span class="chip manual" title="看板按反方向 −金额 抵减">冲减 · ${esc((smByCode(off.code) || {}).l2 || off.code)}</span>
-                 <button class="btn ghost sm" data-act="off-open" data-id="${r.id}" title="换冲减科目">改</button>
-                 <button class="btn ghost sm" data-act="off-clear" data-id="${r.id}" title="取消冲减">×</button>`
-              : `<button class="btn ghost sm" data-act="off-open" data-id="${r.id}" title="按二级科目冲减：不挂原笔，反方向「−金额」抵减">冲减…</button>${sug ? `<div class="mini">推测：${esc((smByCode(sug) || {}).l2 || sug)}</div>` : ''}`}</td>
-          <td>${r.status === 'confirmed'
-          ? '<span class="chip matched">已确认</span>'
-          : r.modified ? '<span class="chip pending">未确认（已修改）</span>'
-            : (ident(r) ? '<span class="chip">已识别 · 待确认</span>' : '<span class="chip pending">未识别</span>')}${off.on ? ' <span class="chip manual" title="看板按反方向 −金额 抵减">冲减</span>' : ''}${r.status !== 'confirmed' && r.confidence && /需人工确认/.test(r.confidence) ? `<div class="mini">${esc(r.confidence)}</div>` : ''}</td></tr>`;
-    }).join('')}
+    ${list.slice(0, 600).map(flowRowHtml).join('')}
       </tbody></table></div>` : `<div class="empty"><div class="t">${filter === 'un' ? '本批没有未识别记录' : filter === 'id' ? '本批还没有已识别记录' : '本批没有记录'}</div>
         ${filter === 'un' ? '全部记录都已指定科目，可直接「全部确认」。' : '切换上方筛选查看其他记录。'}</div>`}
       <div class="flexrow" style="margin-top:10px">
         <button class="btn ghost" data-act="flow-save">保存</button>
         <button class="btn ${nTodo ? '' : 'off'}" data-act="confirm-batch" ${nTodo ? '' : 'disabled'}>全部确认（已识别 ${nTodo} 笔）</button>
-        <button class="btn ghost" data-act="step" data-step="1">← 返回申请</button>
-        <button class="btn ghost" data-act="new-application">新建申请</button>
+        <button class="btn ghost" data-act="new-application" title="回到申请，可重新选公司/期间导入">新建申请</button>
         <div class="spacer"></div>
         <span class="mini">保存 = 写入数仓但不进看板（仍为未确认）；全部确认 = 已识别记录整批确认并刷新看板</span>
       </div>
@@ -1120,7 +1174,7 @@ function paneFlow() {
         <div class="k">文件行数</div><div class="v">${S.parse.total} 行</div>
         <div class="k">可用于入库</div><div class="v">${S.parse.rows.length} 笔</div>
         <div class="k">文件内重复</div><div class="v">${(S.parse.dupInFile || []).length} 笔</div>
-        <div class="k">规则命中</div><div class="v">${S.parse.hit || 0} 笔（其余进待确认）</div>
+        <div class="k">规则命中</div><div class="v">${S.parse.hit || 0} 笔（其中户名历史命中 ${S.parse.historyMatched || 0} 笔；其余进待确认）</div>
         <div class="k">重复跳过（库内已有）</div><div class="v">${S.parse.dup || 0} 笔${S.parse.repaired ? `（其中 ${S.parse.repaired} 笔补全了对方户名/账号）` : ''}</div>
         <div class="k">超出期间（已跳过）</div><div class="v">${S.parse.outPeriod || 0} 笔${(S.parse.outMonths || []).length ? `（${S.parse.outMonths.map(m => m).join('、')}）` : ''}</div>
       </div>
@@ -1179,15 +1233,24 @@ const PLAN_CHIP = st => ({
 }[st] || `<span class="chip">${esc(st || '—')}</span>`);
 const PLAN_ST_CN = { parsed: '可编辑', submitted: '审批中', approved: '已审批 · 已入库', superseded: '历史版本', rejected: '已驳回', withdrawn: '已撤回（不可编辑）' };
 
+/* 计划批次的「驳回 / 撤回」都要填原因：留空或取消则中止操作 */
+function askPlanReason(title) {
+  // 默认留空：以前把示例文本预填进输入框，用户直接回车就把示例存成了原因
+  const v = prompt(title, '');
+  if (v === null) return null;                 // 点了取消
+  const reason = String(v).trim();
+  if (!reason) { toast('请填写原因后再操作'); return null; }
+  return reason;
+}
+
 function planActions(x) {
   const view = `<button class="btn ghost sm" data-act="plan-open-batch" data-id="${x.id}" title="载入该批次明细查看">查看</button>`;
   if (x.status === 'parsed') return `<div class="flexrow" style="gap:6px">${view}<button class="btn sm" data-act="plan-submit-batch" data-id="${x.id}">提交审批</button></div>`;
   if (x.status === 'submitted') return `<div class="flexrow" style="gap:6px">${view}
     <button class="btn sm" data-act="plan-approve" data-id="${x.id}">审批通过</button>
-    <button class="btn ghost sm" data-act="plan-reject" data-id="${x.id}">驳回</button>
-    <button class="btn ghost sm" data-act="plan-withdraw" data-id="${x.id}">撤回</button></div>`;
-  if (x.status === 'approved') return `<div class="flexrow" style="gap:6px">${view}<button class="btn ghost sm" data-act="plan-withdraw" data-id="${x.id}" title="撤回后该版本退出预实，可重新导入覆盖">撤回</button></div>`;
-  if (x.status === 'withdrawn') return `<div class="flexrow" style="gap:6px">${view}<span class="mini">已撤回</span></div>`;
+    <button class="btn ghost sm" data-act="plan-reject" data-id="${x.id}" title="驳回需填写原因，批次退回可编辑">驳回</button></div>`;
+  if (x.status === 'approved') return `<div class="flexrow" style="gap:6px">${view}<button class="btn ghost sm" data-act="plan-withdraw" data-id="${x.id}" title="撤回后本批次退出预实并转为历史记录">撤回</button></div>`;
+  if (x.status === 'withdrawn') return `<div class="flexrow" style="gap:6px">${view}<span class="mini">仅供追溯</span></div>`;
   return `<div class="flexrow" style="gap:6px">${view}<span class="mini">—</span></div>`;
 }
 
@@ -1198,6 +1261,8 @@ function panePlan() {
   const cur = pb.id ? bs.find(x => Number(x.id) === Number(pb.id)) : null;
   const st = cur ? cur.status : '';
   const editable = !cur || st === 'parsed';
+  const applicantEditable = editable;
+  const applicant = pb.applicant ?? (cur ? cur.operator : (localStorage.getItem('v11.applicant') || opName()));
   return `
   <div class="pane-title"><h2>资金计划编制</h2><span>申请（公司+期间）→ 模板校验映射 → 提交审批 → 审批通过后入数仓 → 预实同步</span></div>
   ${stepper(cur ? 2 : 1, ['申请与上传', '校验与提交审批'])}
@@ -1206,15 +1271,19 @@ function panePlan() {
     <div class="flexrow">
       <div class="field"><label>公司 *</label><select id="p-entity" ${editable ? '' : 'disabled'}><option value="">请选择公司…</option>${E().map(e => `<option value="${esc(e.short)}" ${pb.entity === e.short ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div>
       <div class="field"><label>期间 *</label><input type="date" id="p-period" value="${pb.period && /^\d{4}-\d{2}$/.test(pb.period) ? pb.period + '-01' : ''}" style="min-width:160px" ${editable ? '' : 'disabled'}></div>
-      <div class="field"><label>申请人</label><input id="p-applicant" value="${esc(pb.applicant || localStorage.getItem('v11.applicant') || opName())}" style="min-width:110px" ${editable ? '' : 'disabled'}></div>
+      <div class="field"><label for="p-applicant">申请人</label><input id="p-applicant" value="${esc(applicant)}" style="min-width:110px" ${applicantEditable ? '' : 'disabled'}></div>
       <div class="spacer"></div>
       <button class="btn ghost" data-act="dl-template">下载模板（源文件）</button>
       <button class="btn ${ready && editable ? '' : 'off'}" data-act="pickPlan" ${ready && editable ? '' : 'disabled'}>上传计划表</button>
       <input type="file" id="filePlan" accept=".xlsx,.xls,.csv" class="hide">
     </div>
+    ${cur && applicantEditable ? '<div class="note">申请人随计划表上传保存，单独修改不会自动保存。</div>' : ''}
     ${ready ? '' : '<div class="banner info" style="margin:10px 0 0"><span class="ic">i</span><div>先选公司与期间；计划期间决定预实对比口径。</div></div>'}
-    ${cur && st === 'submitted' ? `<div class="banner info" style="margin:10px 0 0"><span class="ic">i</span><div>批次 #${cur.seq || cur.id} 审批中不可直接改，需先「撤回」；下方按钮可操作。</div></div>` : ''}
+    ${cur && st === 'submitted' ? `<div class="banner info" style="margin:10px 0 0"><span class="ic">i</span><div>批次 #${cur.seq || cur.id} 审批中不可直接改，需审批人「驳回」（须填写原因）后才可修改；下方按钮可操作。</div></div>` : ''}
     ${cur && st === 'withdrawn' ? `<div class="banner info" style="margin:10px 0 0"><span class="ic">i</span><div>批次 #${cur.seq || cur.id} 已撤回且不可编辑（不参与预实），如需计划请重新建申请并上传。</div></div>` : ''}
+    ${cur && pb.lastAction && pb.lastAction.action === 'withdraw'
+      ? `<div class="banner warn" style="margin:10px 0 0"><span class="ic">⚠</span><div><b>撤回原因</b>：${esc(pb.lastAction.reason)}
+          <span class="mini" style="margin-left:8px">${esc(pb.lastAction.operator || '')} · ${esc(String(pb.lastAction.at || '').slice(0, 16))}</span></div></div>` : ''}
   </div>
 
   ${pb.rows.length ? `
@@ -1222,7 +1291,8 @@ function panePlan() {
     <h3>② 校验与提交 <span>${pb.rows.length} 行 · ${esc(pb.file)}${cur ? ` · #${cur.seq || cur.id} ${PLAN_ST_CN[st] || st}` : ''}</span></h3>
     ${(pb.issues || []).length
       ? `<div class="banner warn" style="margin-bottom:8px"><span class="ic">⚠</span><div>${pb.issues.map(esc).join('<br>')}</div></div>`
-      : `<div class="banner ok" style="margin-bottom:8px"><span class="ic">✓</span><div>模板字段与科目映射校验通过${cur ? (st === 'approved' ? '，已审批并入数仓，参与预实对比' : st === 'submitted' ? '，已提交审批（审批中不参与预实）' : st === 'superseded' ? '，历史版本，已被变更版覆盖，仅供查看' : '，已保存至数仓（计划草稿，未进预实）') : ''}。</div></div>`}
+      : `<div class="banner ok" style="margin-bottom:8px"><span class="ic">✓</span><div>模板字段与科目映射校验通过${cur ? (st === 'approved' ? '，已审批并入数仓，参与预实对比' : st === 'submitted' ? '，已提交审批（审批中不参与预实）' : st === 'withdrawn' ? '，批次已撤回，明细仅供追溯' : st === 'superseded' ? '，历史版本，已被变更版覆盖，仅供查看' : '，已保存至数仓（计划草稿，未进预实）') : ''}。</div></div>
+       ${cur && cur.reject_reason ? `<div class="banner warn" style="margin-bottom:8px"><span class="ic">⚠</span><div><b>上次驳回原因</b>：${esc(cur.reject_reason)}</div></div>` : ''}`}
     <div class="scroll tall"><table class="tbl"><thead><tr><th>主体</th><th>方向</th><th>科目大类</th><th>二级科目</th><th class="num">金额</th><th>来源行</th></tr></thead><tbody>
       ${pb.rows.slice(0, 300).map(p => `<tr><td>${esc(p.entity)}</td><td>${p.direction}</td><td>${esc(L1_SHORT[p.l1] || p.l1)}</td><td>${esc(p.l2)}</td><td class="num">${yuan(p.amount)}</td><td class="mini">${esc(p.note || '')}</td></tr>`).join('')}
       <tr class="total"><td colspan="4">合计</td><td class="num">流入 ${big(pb.rows.filter(p => p.direction === '流入').reduce((s, p) => s + p.amount, 0))} / 流出 ${big(pb.rows.filter(p => p.direction === '流出').reduce((s, p) => s + p.amount, 0))}</td><td></td></tr>
@@ -1231,33 +1301,37 @@ function panePlan() {
       ${!cur ? `<button class="btn" data-act="plan-save">保存计划批次</button>` : ''}
       ${st === 'parsed' ? `<button class="btn" data-act="plan-submit-batch" data-id="${cur.id}">下一步：提交审批</button>` : ''}
       ${st === 'submitted' ? `<button class="btn" data-act="plan-approve" data-id="${cur.id}">审批通过（演示）</button>
-        <button class="btn ghost" data-act="plan-withdraw" data-id="${cur.id}">撤回至编辑</button>
         <button class="btn ghost" data-act="plan-reject" data-id="${cur.id}">驳回</button>` : ''}
-      ${st === 'approved' ? `<span class="chip matched">已审批并写入数仓</span><button class="btn ghost" data-act="plan-withdraw" data-id="${cur.id}">撤回至编辑（撤回后可重新导入覆盖）</button>` : ''}
+      ${st === 'approved' ? `<span class="chip matched">已审批并写入数仓</span><button class="btn ghost" data-act="plan-withdraw" data-id="${cur.id}">撤回批次</button>` : ''}
       <button class="btn ghost" data-act="plan-drop">关闭本批</button>
       <div class="spacer"></div>
-      <span class="mini">${st === 'parsed' ? '提交后进入审批中，可撤回；审批通过才写入计划口径' : st === 'approved' ? '已入库版本参与预实；如需修改，先「撤回」再重新导入覆盖' : ''}</span>
+      <span class="mini">${st === 'parsed' ? '提交后进入审批中，审批人可驳回（需填写原因）；审批通过才写入计划口径' : st === 'approved' ? '已入库版本参与预实；如需修改，先「撤回」再重新导入覆盖' : ''}</span>
     </div>
   </div>` : ''}
 
   <div class="card">
-    <h3>计划批次 <span>审批通过才参与预实 · 已审批需撤回后重新导入</span></h3>
-    <div class="scroll"><table class="tbl"><thead><tr><th>批次</th><th>公司</th><th>期间</th><th>申请人</th><th>状态</th><th>最后操作时间</th><th>操作</th></tr></thead><tbody>
+    <h3>计划批次 <span>审批通过才参与预实</span></h3>
+    <div class="scroll"><table class="tbl"><thead><tr><th>批次</th><th>公司</th><th>期间</th><th>申请人</th><th>状态</th><th>驳回 / 撤回原因</th><th>最后操作时间</th><th>操作</th></tr></thead><tbody>
       ${bs.map(x => `<tr>
         <td>#${x.seq || x.id}</td><td>${esc(x.entity)}</td><td>${esc(x.period)}</td>
         <td class="sub">${esc(x.operator || '—')}</td>
         <td>${PLAN_CHIP(x.status)}</td>
+        <td class="mini" title="${esc((x.last_action === 'reject' ? '驳回：' : x.last_action === 'withdraw' ? '撤回：' : '') + (x.last_reason || ''))}">${x.last_reason
+          ? `${esc(String(x.last_reason).slice(0, 20))}${String(x.last_reason).length > 20 ? '…' : ''}`
+          : '—'}</td>
         <td class="mini">${esc(String(x.updated_at || x.approved_at || x.created_at || '').slice(0, 16))}</td>
-        <td>${planActions(x)}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">暂无计划批次</td></tr>'}
+        <td>${planActions(x)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">暂无计划批次</td></tr>'}
     </tbody></table></div>
-    <div class="note">状态：可编辑 → 审批中（可撤回）→ 已审批（入数仓）。已审批要改必须「撤回」（该版本立即退出预实），再重新导入覆盖同一批次、重新提交审批；系统不生成新版本。</div>
+    <div class="note">已审批的计划金额需撤回后重新上传并提交审批。</div>
   </div>`;
 }
 
-/* ---------- 3.1 资金下钻 ---------- */
+/* ---------- 3.1 收支明细 ---------- */
 
 function paneDrill() {
-  const all = rows(), allPlans = plans();
+  const range = S.drillRange;
+  const within = m => !range || (m >= range.start && m <= range.end);
+  const all = managementFlows(rows()).filter(r => within((r.txn_date || '').slice(0, 7))), allPlans = plans().filter(p => within(p.period || ''));
   const ACTS0 = [...new Set([...SUBMAP().map(s => s.l1), ...all.map(flowActivity), ...allPlans.map(flowActivity)])];
   const ACTS = L1_LIST.filter(x => ACTS0.includes(x)).concat(ACTS0.filter(x => !L1_LIST.includes(x)));
   const act = (S.drillAct && ACTS.includes(S.drillAct)) ? S.drillAct
@@ -1270,9 +1344,9 @@ function paneDrill() {
   const srcSel = S.drillSrc || '';
   const dir = S.drillDir2 || 'both';
   const thr = Number(S.drillAmt || 0);
-  const months = monthsInSnap();
+  const months = monthsInSnap().filter(within);
 
-  // 实际：与「收支明细 / 预实分析」同口径 —— 只认已确认流水，金额折人民币
+  // 实际取已确认流水，金额折人民币，理财划转单列。
   const activityRows = all.filter(r => flowActivity(r) === act)
     .map(r => ({
       date: r.txn_date || '', period: (r.txn_date || '').slice(0, 7), dir: r.direction,
@@ -1318,7 +1392,7 @@ function paneDrill() {
   const displayed = list.slice(0, 200);
 
   return `
-  <div class="pane-title dashboard-title"><h2>资金下钻</h2><span>${esc(S.entity === 'ALL' ? '集团合计' : S.entity)} · ${esc(PERIOD_LABEL(S.period))}</span></div>
+  <div class="pane-title dashboard-title"><h2>收支明细</h2><span>${esc(S.entity === 'ALL' ? '集团合计' : S.entity)} · ${esc(range ? range.start + ' 至 ' + range.end : PERIOD_LABEL(S.period))}</span></div>
   <div class="drill-layout">
   <section class="card dashboard-card drill-selection" aria-labelledby="drill-scope-heading">
     <div class="dashboard-heading">
@@ -1522,7 +1596,7 @@ function paneVA() {
   /* 与现金流量表同口径：内部往来整段剔除（标识取映射表） */
   const allRaw = rows(), psRaw = plans();
   const intRows = allRaw.filter(isInt), intAmt = intRows.reduce((s, r) => s + cny(r), 0);
-  const all = allRaw.filter(r => !isInt(r));
+  const all = managementFlows(allRaw).filter(r => !isInt(r));
   const ps = psRaw.filter(x => !x.is_internal);
   // 同期口径：只用「有计划的月份」里的实际流水做对比，避免拿 1-9 月实际比 10-12 月计划
   const pMonths = new Set(ps.map(x => x.period));
@@ -1572,7 +1646,7 @@ function paneVA() {
   const pend = S.snap.pending;
 
   return `
-  <div class="pane-title"><h2>预实分析</h2><span>${esc(S.entity)} · ${PERIOD_LABEL(S.period)} · 实际=已匹配+人工确认；计划=已审批 · <b>已剔除内部往来 ${intRows.length} 笔 / ${big(intAmt)}</b></span></div>
+  <div class="pane-title"><h2>预实分析</h2><span>${esc(S.entity)} · ${PERIOD_LABEL(S.period)} · 实际=已确认流水（剔除理财划转）；计划=已审批 · <b>已剔除内部往来 ${intRows.length} 笔 / ${big(intAmt)}</b></span></div>
   <div class="toolbar">
     <div class="field"><label>公司</label><select data-act="entity">${entityOptions(S.entity, '集团合计')}</select></div>
     <div class="field"><label>期间</label><select data-act="period">${periodOptions(S.period)}</select></div>
@@ -1624,7 +1698,7 @@ function paneVA() {
   </div>` : '<div class="card empty">数据具备可比条件后显示科目偏差及方向分析。</div>'}`;
 }
 
-/* ---------- 4 现金流量表 ---------- */
+/* ---------- 4.1 现金流量表 ---------- */
 function paneCF() {
   /* 内部往来剔除，不计入报表项目（标识取映射表 is_internal） */
   const rawAll = rows();
@@ -1704,9 +1778,453 @@ function paneCF() {
   </div>`;
 }
 
+/* ---------- 资金月报 ---------- */
+const REPORT_DETAIL_HEADINGS = ['日期','公司','银行','银行方向','金额（元）','对方户名','科目','摘要','口径'];
+const REPORT_VARIANCE_THRESHOLD = 10;
+const REPORT_LARGE_FLOW = 50000;
+
+function monthPlanComparison(entity, month, snap, confirmed, blocked) {
+  const approved = managementFlows((snap.plans || []).filter(p => p.period === month && !isInt(p)));
+  const actual = managementFlows(confirmed.filter(r => !isInt(r)));
+  const importedCompanies = new Set(confirmed.map(r => r.entity));
+  const plannedCompanies = new Set(approved.map(p => p.entity));
+  const noPlan = [...new Set(actual.map(r => r.entity))].filter(e => !plannedCompanies.has(e));
+  const noActual = [...plannedCompanies].filter(e => !importedCompanies.has(e));
+  const comparable = approved.length > 0 && !blocked && !noActual.length;
+  const total = agg(actual.filter(r => plannedCompanies.has(r.entity)));
+  const planIn = approved.filter(p => p.direction === '流入').reduce((sum,p) => sum + p.amount, 0);
+  const planOut = approved.filter(p => p.direction === '流出').reduce((sum,p) => sum + p.amount, 0);
+  const values = [['流入', planIn, total.inflow], ['流出', planOut, total.outflow], ['收支合计', planIn + planOut, total.inflow + total.outflow]]
+    .map(([label, plan, act]) => {
+      const delta = comparable ? Math.round((act - plan) * 100) / 100 : null;
+      return { label, plan: approved.length ? plan : null, actual: comparable ? act : null, delta,
+        rate: comparable && plan ? delta / plan * 100 : null };
+    });
+  const notes = [
+    !approved.length ? '暂无本月已审批计划' : '',
+    blocked ? '存在待确认流水或汇率缺项，偏差待核对' : '',
+    noActual.length ? '缺少同期实际的计划主体 ' + noActual.join('、') : '',
+    entity === 'ALL' && noPlan.length ? '未纳入对比的无计划主体 ' + noPlan.join('、') : ''
+  ].filter(Boolean);
+  return { values, comparable, noPlan, noActual, hasPlan: approved.length > 0, notes };
+}
+
+function monthlySafetyRisks(snap, keys, amounts) {
+  const auto = new Map(), incomplete = new Set(), manual = new Map();
+  for (const row of snap.restricted?.accounts || []) {
+    if (row.missingFx) incomplete.add(row.entity);
+    const key = accountKey(row);
+    auto.set(key, (auto.get(key) || 0) + (row.amt || 0));
+  }
+  for (const row of snap.accounts || []) {
+    if (!S.meta?.safeLines?.[row.entity]) continue;
+    const key = accountKey(row);
+    if (!amounts.has(key)) incomplete.add(row.entity);
+    manual.set(key, Math.max(manual.get(key) || 0, row.restricted || 0));
+  }
+  const available = new Map();
+  for (const key of keys) {
+    const [entity, bank] = JSON.parse(key);
+    const balance = amounts.get(key);
+    if (!bank || !balance) { incomplete.add(entity); continue; }
+    const restricted = auto.get(key) || (manual.get(key) || 0) * balance.rate;
+    available.set(entity, (available.get(entity) || 0) + balance.cny - restricted);
+  }
+  return [...available].flatMap(([entity, value]) => {
+    const safe = S.meta?.safeLines?.[entity] || 0;
+    return safe > 0 && !incomplete.has(entity) && value < safe
+      ? [`${entity}期末可用资金 ${reportAmount(value)}，较已设安全线低 ${reportAmount(safe - value)}。`] : [];
+  });
+}
+
+function monthlyReportData(entity, month, snap, history) {
+  const confirmed = (snap.rows || []).filter(r => r.txn_date.slice(0, 7) === month);
+  const wealth = confirmed.filter(isWealthTransfer);
+  const business = managementFlows(confirmed);
+  const internal = entity === 'ALL' ? business.filter(isInt) : [];
+  const reportRows = entity === 'ALL' ? business.filter(r => !isInt(r)) : business;
+  const known = r => Number.isFinite(r.amt_cny);
+  const amounts = list => {
+    const valid = list.filter(known);
+    return confirmed.length && (!list.length || valid.length) ? agg(valid) : { inflow: null, outflow: null, net: null };
+  };
+  const flows = amounts(reportRows), transfers = amounts(wealth), internalFlows = amounts(internal);
+  const earlier = shiftMonth(month, -1).slice(0, 7);
+  const prior = accountBalancesAt(history, earlier);
+  const current = accountBalancesAt(history, month);
+  const keys = new Set([...prior.keys(), ...current.keys(), ...confirmed.map(accountKey)]);
+  const getBalance = (map, boundary) => {
+    const activity = new Map();
+    for (const row of history) {
+      if (row.txn_date.slice(0, 7) > boundary) continue;
+      const key = accountKey(row);
+      if (row.txn_date > (activity.get(key) || '')) activity.set(key, row.txn_date);
+    }
+    let value = 0, estimated = 0;
+    const byAccount = new Map();
+    for (const key of keys) {
+      const row = map.get(key);
+      if (!row) continue;
+      if ((row.balance_date || row.txn_date) < (activity.get(key) || '')) continue;
+      const ccy = ENT(row.entity).ccy || 'CNY';
+      const rate = ccy === 'CNY' ? 1 : snap.fx?.[ccy + '/CNY']?.rate;
+      if (!Number.isFinite(rate) || rate <= 0) continue;
+      const cnyBalance = row.balance * rate;
+      value += cnyBalance;
+      byAccount.set(key, {cny: cnyBalance, rate});
+      if (row.balance_estimated) estimated++;
+    }
+    const available = byAccount.size;
+    const basis = available ? `覆盖 ${available}/${keys.size} 个账户${estimated ? ' · 含倒推' : ''}` : '缺少可折算余额';
+    return { value: available ? value : null, complete: available > 0 && available === keys.size, basis, byAccount };
+  };
+  const opening = getBalance(prior, earlier), closing = getBalance(current, month);
+  const missingFx = confirmed.length - confirmed.filter(known).length;
+  const pending = snap.pending || 0;
+  const delta = opening.complete && closing.complete && confirmed.length && !missingFx && !pending
+    ? Math.round((closing.value - opening.value - flows.net - transfers.net - internalFlows.net) * 100) / 100 : null;
+  const group = entity === 'ALL';
+  const flowBasis = missingFx ? '已折算部分' : confirmed.length ? '已确认流水' : '暂无已确认流水';
+  const metrics = [
+    ['期初银行余额', opening.value, opening.basis],
+    ['本月流入', flows.inflow, flowBasis],
+    ['本月流出', flows.outflow, flowBasis],
+    ['本月净流量', flows.net, '按管理收支口径'],
+    ['理财划转净额', transfers.net, '赎回减申购'],
+    ...(group ? [['内部往来银行净额', internalFlows.net, '用于勾稽银行余额']] : []),
+    ['期末银行余额', closing.value, closing.basis],
+    ['未解释变动', delta, delta == null ? '数据待补齐后勾稽' : '期末减期初、管理净流量及单列划转']
+  ];
+  const detail = confirmed.filter(r => known(r) && Math.abs(r.amt_cny) > REPORT_LARGE_FLOW)
+    .sort((a,b) => Math.abs(b.amt_cny) - Math.abs(a.amt_cny) || b.txn_date.localeCompare(a.txn_date))
+    .map(r => [r.txn_date, r.entity, r.bank || '', (r.raw_direction || r.direction) === '收' ? '流入' : '流出',
+      Math.abs(r.amt_cny), r.counterparty || '', flowSubject(r), r.memo || '',
+      isWealthTransfer(r) ? '理财划转' : group && isInt(r) ? '集团内部往来' : r.is_offset || r.offset_of ? '冲减' : '管理收支']);
+  const through = confirmed.reduce((date, r) => r.txn_date > date ? r.txn_date : date, '');
+  const basis = '实际取已确认流水，退款及费用退回沿用冲减口径。理财划转单列。' +
+    (group ? '集团管理收支剔除内部往来。' : '单公司收支含内部往来。') +
+    '外币按月末汇率折人民币，期初和期末采用同一汇率。';
+  const roundedMetrics = metrics.map(([label, value, note]) => [label, value == null ? null : Math.round(value * 100) / 100, note]);
+  const priced = reportRows.filter(known);
+  const byActivity = grp(priced, flowActivity);
+  const activity = [...new Set([...L1_LIST, ...Object.keys(byActivity)])]
+    .filter(label => byActivity[label])
+    .map(label => ({ label, ...agg(byActivity[label]) }));
+  const topSubject = dir => Object.entries(grp(priced.filter(r => r.direction === dir), flowSubject))
+    .map(([label, list]) => ({ label, amount: list.reduce((sum, row) => sum + cny(row), 0) }))
+    .filter(item => item.amount > 0).sort((a, b) => b.amount - a.amount)[0];
+  const comparison = monthPlanComparison(entity, month, snap, confirmed, pending || missingFx);
+  const [incomePlan, expensePlan] = comparison.values;
+  const lowIncome = incomePlan.rate != null && incomePlan.rate < -REPORT_VARIANCE_THRESHOLD;
+  const highExpense = expensePlan.rate != null && expensePlan.rate > REPORT_VARIANCE_THRESHOLD;
+  const safety = pending ? [] : monthlySafetyRisks(snap, keys, closing.byAccount);
+  const actions = [
+    pending ? `确认 ${pending} 笔待确认流水后重新核对月报。` : '',
+    missingFx ? `补齐 ${missingFx} 笔流水对应的月末汇率。` : '',
+    !comparison.hasPlan ? '补齐或审批本月资金计划。' : '',
+    comparison.hasPlan && comparison.noPlan.length ? `核对这些主体的计划覆盖：${comparison.noPlan.join('、')}。` : '',
+    comparison.noActual.length ? `检查这些计划主体的同期流水导入：${comparison.noActual.join('、')}。` : '',
+    !confirmed.length && !comparison.noActual.length ? '核对当月银行流水是否已导入。' : '',
+    !opening.complete || !closing.complete ? '补齐期初、期末银行余额后复算勾稽。' : '',
+    delta ? `核对 ${reportAmount(Math.abs(delta))} 的余额勾稽差额。` : '',
+    lowIncome ? '核对低于计划的回款，并更新近期回款安排。' : '',
+    highExpense ? '核对超计划流出，并更新后续付款安排。' : '',
+    expensePlan.plan === 0 && expensePlan.actual > 0 ? `核对未列入计划的 ${reportAmount(expensePlan.actual)} 流出。` : '',
+    safety.length ? '核对低于安全线主体的近期回款与付款安排。' : ''
+  ].filter(Boolean);
+  const risks = [
+    ...safety,
+    lowIncome ? `流入低于计划 ${Math.abs(incomePlan.rate).toFixed(1)}%，少收 ${reportAmount(-incomePlan.delta)}。` : '',
+    highExpense ? `流出超计划 ${expensePlan.rate.toFixed(1)}%，多支出 ${reportAmount(expensePlan.delta)}。` : '',
+    delta != null && Math.abs(delta) >= REPORT_LARGE_FLOW ? `银行余额勾稽差额 ${reportAmount(delta)}。` : ''
+  ].filter(Boolean);
+  return {
+    entity, month, name: group ? '集团合计' : entity, metrics: roundedMetrics, detail, through, basis, pending, missingFx,
+    count: confirmed.length, activity, topIncome: topSubject('收'), topExpense: topSubject('支'),
+    comparison, actions, risks
+  };
+}
+
+function reportAmount(value) {
+  if (value == null) return '暂无';
+  if (Math.abs(value) < 10000) return yuan2(value) + ' 元';
+  return yuan2(value / 10000) + ' 万元';
+}
+
+function reportChartNumber(value) {
+  const [scale, suffix] = Math.abs(value) >= 1e8 ? [1e8, '亿'] : Math.abs(value) >= 1e4 ? [1e4, '万'] : [1, ''];
+  return (value / scale).toLocaleString('zh-CN', { maximumFractionDigits: 2, useGrouping: false }) + suffix;
+}
+
+function monthlyReportSummary(d) {
+  const values = Object.fromEntries(d.metrics.map(([label, value]) => [label, value]));
+  const net = values['本月净流量'], wealth = values['理财划转净额'], difference = values['未解释变动'];
+  const overview = !d.count ? '本月暂无已确认流水。'
+    : net == null ? '管理收支缺少汇率，净流量待折算。'
+    : net === 0 ? '本月管理流入与流出相抵。'
+    : `本月管理收支净流${net > 0 ? '入' : '出'} ${reportAmount(Math.abs(net))}。`;
+  const drivers = [d.topIncome && `流入最多的科目为「${d.topIncome.label}」，金额 ${reportAmount(d.topIncome.amount)}。`,
+    d.topExpense && `流出最多的科目为「${d.topExpense.label}」，金额 ${reportAmount(d.topExpense.amount)}。`].filter(Boolean);
+  const adjustments = [
+    wealth ? `理财划转使银行余额${wealth > 0 ? '增加' : '减少'} ${reportAmount(Math.abs(wealth))}。` : '',
+    d.metrics.some(row => (row[0] === '期初银行余额' || row[0] === '期末银行余额') && row[2].includes('含倒推'))
+      ? '部分银行余额按次月首笔流水倒推。' : '',
+    difference == null ? '银行余额勾稽待数据补齐。'
+      : difference ? `银行余额勾稽差额 ${reportAmount(difference)}，待核对。` : '期初、期末与当月银行变动勾稽一致。'
+  ].filter(Boolean);
+  return { values, overview, drivers, adjustments };
+}
+
+function reportNotesChanged(entry) {
+  return entry.fields.review !== (entry.saved?.review || '');
+}
+
+function reportNoteStatus(entry) {
+  if (entry.loadError) return entry.loadError;
+  if (entry.saving) return '正在保存';
+  if (entry.conflict) return '已有较新记录。核对已保存内容后，可再次保存当前稿。';
+  if (reportNotesChanged(entry)) return '有未保存修改';
+  return entry.saved?.updated_at ? '已保存 · ' + entry.saved.updated_at.slice(0, 16) : '尚未填写';
+}
+
+function paneMonthlyReport() {
+  const state = S.monthlyReport;
+  const d = state.data;
+  const range = `${state.entity === 'ALL' ? '集团合计' : esc(state.entity)} · ${esc(state.month)}`;
+  const entry = state.drafts.get(d?.key);
+  const controls = `<div class="pane-title"><h2>资金月报</h2><span>${range} · 人民币（元）</span></div>
+    <div class="toolbar report-toolbar">
+      ${chartFilter('公司范围', `<select data-act="report-entity">${entityOptions(state.entity, '集团合计')}</select>`)}
+      ${chartFilter('报告月', `<input type="month" data-act="report-month" value="${esc(state.month)}">`)}
+      <div class="spacer"></div>
+      <button type="button" class="btn" data-act="report-export" aria-describedby="report-pdf-hint" ${d ? '' : 'disabled'}>导出 PDF</button>
+      <span id="report-pdf-hint" class="report-pdf-hint">在打印窗口选择「另存为 PDF」</span>
+    </div>`;
+  if (!d) return controls + (state.error ? `<div class="card empty">${esc(state.error)}</div>` : '<div class="card empty">正在加载月报…</div>');
+  return controls + monthlyReportContent(d, entry);
+}
+
+function reportPlanAnalysis(comparison) {
+  const [income, outgo] = comparison.values;
+  const planChart = comparison.comparable ? svgMonthlyChart([income.label, outgo.label], [
+    { label: '已审批计划', color: 'var(--forecast)', values: [income.plan, outgo.plan] },
+    { label: '同期实际', color: 'var(--navy)', values: [income.actual, outgo.actual] }
+  ], { currency: '元', bars: true, title: '本月计划与同期实际', valueLabels: true, labelFormat: reportChartNumber, width: 405, compact: true }) : '';
+  return `<section class="card dashboard-card report-card report-plan">
+    <div class="dashboard-heading"><div><h3>预实分析</h3><p>${esc(comparison.hasPlan ? '本月已审批计划与同期已确认流水 · 人民币（元）' : '本月暂无已审批计划')}</p></div></div>
+    ${comparison.hasPlan ? `<div class="report-plan-grid ${planChart ? 'with-chart' : ''}">
+      ${planChart ? `<div>${planChart}<div class="legend">
+        <span><i style="background:var(--forecast)"></i>已审批计划</span><span><i style="background:var(--navy)"></i>同期实际</span></div></div>` : ''}
+      <div class="scroll report-plan-table" aria-label="月度预实对比" role="region" tabindex="0">
+        <table class="tbl"><thead><tr><th scope="col">项目</th><th scope="col" class="num">计划</th><th scope="col" class="num">实际</th><th scope="col" class="num">偏差额</th><th scope="col" class="num">偏差率</th></tr></thead><tbody>
+        ${comparison.values.map(row => `<tr class="${row.label === '收支合计' ? 'total' : ''}">
+          <th scope="row">${row.label}</th><td class="num">${yuan2(row.plan)}</td><td class="num">${yuan2(row.actual)}</td>
+          <td class="num">${yuan2(row.delta)}</td><td class="num">${pctTxt(row.rate)}</td></tr>`).join('')}</tbody></table>
+      </div>
+    </div>` : ''}
+    ${comparison.notes.length ? `<p class="report-explanation">${esc(comparison.notes.join('。') + '。')}</p>` : ''}
+    <p class="note">偏差率 =（实际 − 计划）÷ 计划。计划为零时仅列偏差额。对比范围为有已审批计划的主体，剔除理财划转和内部往来。请结合导入批次核查流水完整性。</p>
+  </section>`;
+}
+
+function monthlyReportContent(d, entry, printing = false) {
+  const { values, overview, drivers, adjustments } = monthlyReportSummary(d);
+  const bridge = Object.entries({
+    '管理净流量': values['本月净流量'], '理财划转': values['理财划转净额'],
+    '内部往来': values['内部往来银行净额'], '勾稽差额': values['未解释变动']
+  }).filter(([,value]) => value != null && value !== 0).map(([name,v]) => ({ name, v, adjustment: name === '勾稽差额' }));
+  const findings = [
+    ['待办事项', d.actions, '本期暂无自动待办。', 'report-actions'],
+    ['高风险', d.risks, '本期未触发下列高风险规则。', 'report-risks']
+  ];
+  return `
+    <section class="card dashboard-card report-card report-hero" aria-labelledby="monthly-summary">
+      <div class="dashboard-heading">
+        <div><h3 id="monthly-summary">月报摘要</h3><p>确认流水截至 ${esc(d.through || '暂无')} · ${d.count} 笔已确认${d.pending ? ' · ' + d.pending + ' 笔待确认' : ''}</p></div>
+      </div>
+      <div class="report-hero-values">
+        ${['期末银行余额', '本月流入', '本月流出', '本月净流量'].map(label => `<div>
+          <span>${label}</span><strong class="${label === '本月净流量' && values[label] < 0 ? 'out' : ''}">${esc(reportAmount(values[label]))}</strong></div>`).join('')}
+      </div>
+      <p class="report-overview">${esc(overview)}${d.missingFx ? ' ' + d.missingFx + ' 笔缺少汇率，金额仅含已折算部分。' : ''}</p>
+    </section>
+    <div class="report-charts">
+      <section class="card dashboard-card report-card">
+        <div class="dashboard-heading"><div><h3>收支结构</h3><p>按活动类型 · 人民币</p></div></div>
+        ${d.activity.length ? svgLineBars(d.activity.map(x => L1_SHORT[x.label] || x.label),
+          d.activity.map(x => x.inflow), d.activity.map(x => x.outflow), '元', '按活动类型的管理收支', reportChartNumber) + cashFlowLegend : '<div class="empty">暂无可展示的管理收支</div>'}
+        ${drivers.length ? `<p class="report-explanation">${drivers.map(esc).join('')}</p>` : ''}
+      </section>
+      <section class="card dashboard-card report-card">
+        <div class="dashboard-heading"><div><h3>银行余额勾稽</h3><p>期初余额至期末余额 · 人民币</p></div></div>
+        ${values['未解释变动'] == null ? `<div class="report-balance-alternate">
+          <div><span>期初银行余额</span><strong>${esc(reportAmount(values['期初银行余额']))}</strong></div>
+          <div><span>期末银行余额</span><strong>${esc(reportAmount(values['期末银行余额']))}</strong></div></div>`
+          : svgWaterfall(values['期初银行余额'], bridge, values['期末银行余额'], true, 520, reportChartNumber)}
+        <p class="report-explanation">${adjustments.map(esc).join('')}</p>
+      </section>
+    </div>
+    ${reportPlanAnalysis(d.comparison)}
+    <section class="card dashboard-card report-card report-followup">
+      <div class="dashboard-heading"><div><h3>风险与待办</h3><p>依据本月数据自动生成</p></div></div>
+      <div class="report-findings">
+        ${findings.map(([title, items, empty, cls]) => `<div class="${cls}">
+          <h4>${title} <span>${items.length}</span></h4>
+          ${items.length ? `<ul>${items.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : `<p>${empty}</p>`}
+        </div>`).join('')}
+      </div>
+      <div class="note">高风险在数据可比时触发。流入低于计划超 10%、流出超计划逾 10%、勾稽差额绝对值达 5 万元，或期末可用资金低于已设安全线。</div>
+    </section>
+    <section class="card dashboard-card report-card">
+      <div class="dashboard-heading"><div><h3 id="report-review-heading">人工复盘</h3>
+        ${printing ? (reportNotesChanged(entry) ? '<p>含当前未保存的复盘草稿</p>' : '')
+        : `<p data-report-note-status role="status">${esc(reportNoteStatus(entry))}</p>`}</div>
+        ${printing ? '' : `<button type="button" class="btn ghost" data-act="report-save" ${entry.loadError || entry.saving ? 'disabled' : ''}>${entry.conflict ? '按当前稿保存' : '保存复盘'}</button>`}
+      </div>
+      ${printing ? `<p class="report-saved-note">${esc(entry.fields.review || (entry.loadError ? '人工复盘读取失败' : '尚未填写'))}</p>`
+        : `<textarea class="report-review" aria-labelledby="report-review-heading" rows="4" maxlength="4000"
+          placeholder="记录本月资金变化的原因、判断及后续安排" data-report-note="review">
+${esc(entry.fields.review)}</textarea>`}
+      ${!printing && entry.conflict ? `<details class="chart-data" open><summary>已保存版本</summary>
+        <p class="report-saved-note">${esc(entry.conflict.review || '—')}</p>
+      </details>` : ''}
+    </section>
+    <section class="card dashboard-card report-card report-monthly-totals">
+      <div class="dashboard-heading">
+        <div><h3>月度资金状况</h3><p>人民币（元）</p></div>
+      </div>
+      <div class="scroll">
+        <table class="tbl"><thead><tr><th scope="col">项目</th><th scope="col" class="num">金额（元）</th><th scope="col">取数说明</th></tr></thead><tbody>
+          ${d.metrics.map(([label, value, basis]) => `<tr class="${label === '期末银行余额' || label === '本月净流量' ? 'total' : ''}"><td>${esc(label)}</td><td class="num">${yuan2(value)}</td><td class="sub">${esc(basis)}</td></tr>`).join('')}
+        </tbody></table>
+      </div>
+      <div class="note">${esc(d.basis)}${d.missingFx ? ' ' + d.missingFx + ' 笔缺少汇率，金额仅含已折算部分。' : ''}</div>
+    </section>
+    <section class="card dashboard-card report-card">
+      <div class="dashboard-heading"><div><h3>大额银行流水</h3><p>单笔超过 5 万元 · ${d.detail.length} 笔</p></div></div>
+      ${d.detail.length ? `<div class="scroll report-detail" role="region" aria-label="大额银行流水" tabindex="0"><table class="tbl"><thead><tr>
+        ${REPORT_DETAIL_HEADINGS.map((h,i) => `<th scope="col" class="${i === 4 ? 'num' : ''}">${h}</th>`).join('')}</tr></thead><tbody>
+        ${d.detail.map(r => `<tr>${r.map((v,i) => `<td class="${i === 4 ? 'num' : ''}">${i === 4 ? yuan2(v) : esc(v || '—')}</td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">暂无可展示的大额流水</div>'}
+    </section>`;
+}
+
+async function renderMonthlyReport() {
+  const state = S.monthlyReport;
+  if (!state.month) state.month = S.snap?.months?.at(-1) || new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit'
+  }).format(new Date());
+  const { entity, month } = state;
+  const key = JSON.stringify([entity, month]);
+  const request = state.request = Symbol();
+  state.data = null;
+  state.error = '';
+  $('#pane').innerHTML = paneMonthlyReport();
+  const active = () => state.request === request && S.tab === 'out-monthly';
+  const scope = `entity=${encodeURIComponent(entity)}`;
+  try {
+    const [snap, full, notes] = await Promise.all([
+      api(`/api/snapshot?${scope}&period=${encodeURIComponent(month)}`),
+      api(`/api/snapshot?${scope}&period=ALL`),
+      api(`/api/monthly-report-note?${scope}&month=${encodeURIComponent(month)}`)
+        .catch(e => ({ error: e.message === 'not found' ? '重启 v11 数仓服务后可保存人工记录' : e.message }))
+    ]);
+    if (!active()) return;
+    let entry = state.drafts.get(key);
+    if (!entry || (!reportNotesChanged(entry) && !entry.saving)) {
+      const saved = notes.note || null;
+      const fields = { review: saved?.review || '' };
+      entry = { saved, fields, loadError: notes.error || '' };
+      state.drafts.set(key, entry);
+    } else {
+      entry.loadError = notes.error || '';
+      if (!entry.saved && notes.note) entry.saved = notes.note;
+    }
+    state.data = { ...monthlyReportData(entity, month, snap, full.rows || []), key };
+  } catch (e) {
+    if (active()) state.error = '月报读取失败。' + e.message;
+  }
+  if (active()) $('#pane').innerHTML = paneMonthlyReport();
+}
+
+async function saveReportNotes() {
+  const { data, drafts } = S.monthlyReport;
+  const entry = drafts.get(data?.key);
+  if (!entry || entry.saving || entry.loadError) return;
+  entry.saving = true;
+  const button = $('[data-act="report-save"]');
+  if (button) button.disabled = true;
+  const refresh = () => {
+    if (S.tab === 'out-monthly' && S.monthlyReport.data?.key === data.key) {
+      $('#pane').innerHTML = paneMonthlyReport();
+    }
+  };
+  const status = $('[data-report-note-status]');
+  if (status) status.textContent = reportNoteStatus(entry);
+  try {
+    const stored = entry.conflict || entry.saved;
+    const result = await post('/api/monthly-report-note', {
+      entity: data.entity, month: data.month, revision: stored?.revision || 0,
+      fields: { review: entry.fields.review, actions: stored?.actions || '', risks: stored?.risks || '' }
+    });
+    if (result.conflict) {
+      entry.conflict = result.note;
+    } else {
+      entry.saved = result.note;
+      entry.conflict = null;
+      toast('月报记录已保存');
+    }
+  } catch (e) {
+    toast('人工记录保存失败。' + e.message);
+  } finally {
+    entry.saving = false;
+    refresh();
+  }
+}
+
+function monthlyReportPrintHtml(d, entry, css) {
+  const title = `资金月报_${d.name}_${d.month}`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <title>${esc(title)}</title><style>${css}</style></head><body class="report-print">
+    <article class="monthly-print-report">
+      <div class="report-print-title"><h1>资金月报</h1><p>${esc(d.name)} · ${esc(d.month)} · 人民币</p></div>
+      ${monthlyReportContent(d, entry, true)}
+    </article></body></html>`;
+}
+
+function exportMonthlyReport() {
+  const { data, drafts } = S.monthlyReport;
+  if (!data || $('#monthly-report-print-frame')) return;
+  const frame = document.createElement('iframe');
+  frame.id = 'monthly-report-print-frame';
+  frame.title = '资金月报 PDF 打印页';
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  const button = $('[data-act="report-export"]');
+  frame.addEventListener('load', async () => {
+    const view = frame.contentWindow;
+    await frame.contentDocument.fonts.ready;
+    view.addEventListener('afterprint', () => {
+      frame.remove();
+      button?.focus({ preventScroll: true });
+    }, { once: true });
+    view.focus();
+    view.print();
+  }, { once: true });
+  frame.srcdoc = monthlyReportPrintHtml(data, drafts.get(data.key), $('head style').textContent);
+  document.body.append(frame);
+}
+
 /* ---------- 渲染 ---------- */
 async function render() {
   try {
+    if (S.tab === 'out-monthly') {
+      buildSide();
+      buildHeader();
+      await renderMonthlyReport();
+      return;
+    }
     if (S.tab !== 'g-over' && S.entity === 'ALL' && S.tab !== 'p-drill' && S.tab !== 'out-cf') S.entity = (E().find(e => !e.pending) || {}).short;
     S.scope = S.tab === 'g-over' ? 'ALL' : S.entity;
     const key = S.scope + '|' + S.period;
@@ -1761,12 +2279,44 @@ async function syncBatchState() {
 }
 
 /* ---------- 事件 ---------- */
+async function saveCompanySafety(entity, value, controls) {
+  const cents = Math.round(value * 1e6);
+  if (!Number.isSafeInteger(cents) || value < 0 || (value > 0 && cents === 0)) {
+    toast('请输入有效的非负安全线金额');
+    return;
+  }
+  const amount = cents / 100;
+  if (controls.some(control => control.disabled)) return;
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    await post('/api/safe', { entity, safeLine: amount });
+    S.meta.safeLines ||= {};
+    S.meta.safeLines[entity] = amount;
+    await render();
+    toast(amount ? '已保存人工安全线' : '已清除人工安全线');
+  } catch (e) {
+    toast('安全线保存失败。' + e.message);
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-act]');
   if (!t) return;
   const act = t.dataset.act;
   try {
     if (act === 'tab') { ev.preventDefault(); S.tab = t.dataset.tab; S.err = ''; await render(); return; }
+    if (act === 'report-save') { await saveReportNotes(); return; }
+    if (act === 'report-export') { exportMonthlyReport(); return; }
+    if (act === 'safe-save' || act === 'safe-system') {
+      const input = $('#company-safety-input');
+      if (act === 'safe-save' && !input.reportValidity()) return;
+      const value = act === 'safe-system' ? 0 : input.valueAsNumber;
+      if (act === 'safe-save' && !(value > 0)) { toast('请输入大于零的人工安全线'); return; }
+      await saveCompanySafety(t.dataset.e, value, [input, ...$$('button', input.closest('.company-safety'))]);
+      return;
+    }
     if (act === 'jumpEnt') { S.entity = t.dataset.e; S.tab = 'g-ent'; await render(); return; }
     if (act === 'structure-drill') {
       S.drillAct = t.dataset.a;
@@ -1774,6 +2324,8 @@ document.addEventListener('click', async ev => {
       S.drillDir2 = t.dataset.d;
       S.drillAmt = 0;
       S.drillSrc = 'actual';
+      S.drillRange = t.dataset.start && t.dataset.end ? {start:t.dataset.start, end:t.dataset.end} : null;
+      if (S.drillRange) S.period = S.drillRange.start === S.drillRange.end ? S.drillRange.start : 'ALL';
       S.tab = 'p-drill';
       await render();
       $('.pane-title', $('#pane'))?.scrollIntoView();
@@ -1786,7 +2338,6 @@ document.addEventListener('click', async ev => {
       $('#pane [data-act="va-grain"][aria-pressed="true"]')?.focus({ preventScroll: true });
       return;
     }
-    if (act === 'restr-kind') { S.restrKind = t.dataset.k || ''; await render(); return; }
     if (act === 'restr-rule-save') {
       const kd = ($('#restr-kind') || {}).value || '';
       const kb = $('#restr-kw');
@@ -1863,7 +2414,7 @@ document.addEventListener('click', async ev => {
       S.batch = { entity: x.entity, period: x.period, file: x.file_name || '', sha: '', id: x.id,
         seq: x.seq || null, status: x.status, confirmed_at: x.confirmed_at || '', updated_at: x.updated_at || '' };
       S.entity = x.entity; S.period = x.period; S.pick = {}; S.sel.clear();
-      S.flowFilter = 'un'; S.flowStep = 2; S.tab = 'in-flow';
+      S.flowFilter = 'un'; S.flowQuery = ''; S.flowStep = 2; S.tab = 'in-flow';
       await loadReview(); await render();
       toast(r.reused ? `已有未完成的变更申请 #${x.seq || x.id}，已打开`
         : `已发起变更：申请记录新增 #${x.seq || x.id}，重新确认后原批次退出看板`);
@@ -1899,12 +2450,19 @@ document.addEventListener('click', async ev => {
       toast(`已确认并保存至数仓（${stamp()}）· 本次确认 ${r.confirmed} 笔${r.remaining ? `，仍有 ${r.remaining} 笔未识别` : ''}${cwarn}${rwarn}`);
       return;
     }
-    if (act === 'off-open') { S.offOpen.add(Number(t.dataset.id)); await render(); return; }
+    if (act === 'off-open') {
+      const id = Number(t.dataset.id);
+      S.offOpen.add(id);
+      if (!refreshFlowRow(id)) await render();
+      return;
+    }
     if (act === 'off-clear') {
       const cid = Number(t.dataset.id);
       S.offOpen.delete(cid);
       S.pick[cid] = { l1: '', code: '', offset: false };   // 取消冲减同时清掉科目，回到未指定
-      await render(); return;
+      if (!refreshFlowRow(cid)) await render();
+      refreshFlowBar(cid);
+      return;
     }
     if (act === 'edit-flow') { openEdit(Number(t.dataset.id)); return; }
     if (act === 'edit-save') { await saveEdit(); return; }
@@ -1918,10 +2476,12 @@ document.addEventListener('click', async ev => {
     if (act === 'plan-save') {
       const b = S.planBatch;
       if (!b.rows.length) return toast('没有可保存的计划行');
-      const applicant = (b.applicant || localStorage.getItem('v11.applicant') || opName()).trim();
-      const r = await post('/api/plan', { entity: b.entity, period: b.period, fileName: b.file, rows: b.rows, operator: applicant });
+      const applicant = $('#p-applicant').value.trim();
+      if (!applicant) return toast('请填写申请人');
+      const r = await savePlanUpload(b, applicant);
       if (r.error) return toast(r.error);
-      S.planBatch.id = r.batch; S.planStep = 2;
+      b.id = r.batch; b.applicant = applicant; S.planStep = 2;
+      localStorage.setItem('v11.applicant', applicant);
       await loadMeta(); await render();
       const nb = (S.meta.planBatches || []).find(x => Number(x.id) === Number(r.batch)) || {};
       toast(r.reused ? `已覆盖保存计划批次 #${nb.seq || r.batch}（未进预实）`
@@ -1929,30 +2489,51 @@ document.addEventListener('click', async ev => {
         : `已保存至数仓（${stamp()}）· 计划批次 #${nb.seq || r.batch}（未进预实）`);
       return;
     }
+    if (act === 'plan-save-applicant') {
+      const b = S.planBatch;
+      if (Number(b.id) !== Number(t.dataset.id)) return;
+      const applicant = $('#p-applicant').value.trim();
+      if (!applicant) return toast('请填写申请人');
+      b.applicant = applicant;
+      t.disabled = true;
+      try {
+        const r = await post('/api/plan/applicant', { batchId: b.id, applicant, operator: opName() });
+        if (r.error) return toast(r.error);
+        b.applicant = r.applicant;
+        await loadMeta(); await render();
+        toast('申请人已保存');
+      } catch (e) {
+        toast(e.message === 'not found' ? '请重启 v11 数仓服务后再保存申请人' : e.message);
+      } finally {
+        t.disabled = false;
+      }
+      return;
+    }
     if (act === 'plan-submit-batch') {
       const id = Number(t.dataset.id) || S.planBatch.id;
       const r = await post('/api/plan/submit', { batchId: id, operator: opName() });
       if (r.error) return toast(r.error);
-      S.planBatch.id = id; S.planStep = 2;
-      await loadMeta(); await render();
+      await openPlanBatch(id);
       toast(`已提交审批（${stamp()}）· 待审批批次 #${id}`);
       return;
     }
     if (act === 'plan-withdraw') {
       const id = Number(t.dataset.id);
-      const r = await post('/api/plan/withdraw', { batchId: id, operator: opName(), reason: '撤回修改' });
+      const reason = askPlanReason('撤回已审批批次的原因（必填）', '例：金额填错，重新导入');
+      if (reason === null) return;
+      const r = await post('/api/plan/withdraw', { batchId: id, operator: opName(), reason });
       if (r.error) return toast(r.error);
-      await loadMeta(); await loadSnap();
-      // 撤回为终态：清空当前申请，跳回「申请与上传」，需重新建申请并上传
-      S.planBatch = { entity: '', period: '', rows: [], file: '', issues: [], id: null, applicant: S.planBatch.applicant };
-      S.planStep = 1; S.planAutoTried = true; S.tab = 'in-plan';
-      await render();
-      toast(`已撤回 · 批次 #${id} 不可再编辑；请重新「计划申请」并上传`);
+      await loadMeta();
+      S.tab = 'in-plan';
+      /* 撤回后停在这批判读页：直接看到「撤回原因」，不必再点「查看」去找 */
+      await openPlanBatch(id);
+      toast(`已撤回 · 批次 #${id} 不可再编辑；撤回原因已记录在页面上`);
       return;
     }
     if (act === 'plan-reject') {
       const id = Number(t.dataset.id);
-      const reason = prompt('驳回原因（可留空）：', '口径不符，请修改后重提') || '';
+      const reason = askPlanReason('驳回原因（必填，会记录在批次与留痕里）', '例：口径不符，请按 22 项科目重填');
+      if (reason === null) return;
       const r = await post('/api/plan/reject', { batchId: id, reason, operator: opName() });
       if (r.error) return toast(r.error);
       await loadMeta(); await openPlanBatch(id);
@@ -1980,13 +2561,13 @@ document.addEventListener('click', async ev => {
       return;
     }
     if (act === 'plan-drop') {
-      S.planBatch = { entity: '', period: '', rows: [], file: '', issues: [], id: null, applicant: S.planBatch.applicant };
+      S.planBatch = { entity: '', period: '', rows: [], file: '', issues: [], id: null };
       S.planStep = 1; await render(); return;
     }
     if (act === 'new-application') {
       const keepEnt = S.batch.entity, keepPeriod = S.batch.period;
       S.batch = { entity: keepEnt, period: keepPeriod, file: '', sha: '', id: null, status: '' };
-      S.parse = null; S.pick = {}; S.flowFilter = 'un'; S.flowStep = 1; S.err = '';
+      S.parse = null; S.pick = {}; S.flowFilter = 'un'; S.flowQuery = ''; S.flowStep = 1; S.err = '';
       await loadReview().catch(() => { });
       await render();
       toast('已新建申请，可重新导入流水' + (keepEnt && keepPeriod ? `（${keepEnt} · ${keepPeriod}）` : ''));
@@ -1998,18 +2579,19 @@ document.addEventListener('click', async ev => {
       S.batch = { entity: x.entity, period: x.period, file: x.file_name || '', sha: '', id: x.id,
         seq: x.seq || null, status: x.status, confirmed_at: x.confirmed_at || '', updated_at: x.updated_at || '' };
       S.entity = x.entity; S.period = x.period; S.parse = null; S.sel.clear();
-      S.pick = {}; S.flowFilter = x.n_pending ? 'un' : 'all';
+      S.pick = {}; S.flowFilter = x.n_pending ? 'un' : 'all'; S.flowQuery = '';
       S.tab = 'in-flow';
       await loadReview(); S.flowStep = 2; await render();
       toast(`已打开批次 #${x.seq || x.id}（${x.status === 'confirmed' ? '已确认' : '待确认 ' + x.n_pending + ' 笔'}）`);
       return;
     }
     if (act === 'reset-data') {
-      if (!confirm('将清空所有流水、导入批次、计划与修改留痕（保留主体/账户/映射表/规则/汇率/安全线）。确定继续？')) return;
+      if (!confirm('将清空所有流水、导入批次、计划、月报人工记录与修改留痕（保留主体/账户/映射表/规则/汇率/安全线）。确定继续？')) return;
       const r = await post('/api/reset-data', { confirm: 'RESET_DATA' });
       S.batch = { entity: '', period: '', file: '', sha: '', id: null }; S.flowStep = 1; S.parse = null;
       S.planBatch = { entity: '', period: '', rows: [], file: '', issues: [] }; S.planStep = 1;
       S.sel.clear(); S.pendingRows = []; S.confirmedRows = []; S.rowsCache = {};
+      S.monthlyReport.drafts.clear();
       await loadMeta(); await loadSnap(); await render();
       toast('已清空 ' + (r.before ? r.before.flows : 0) + ' 笔流水、' + (r.before ? r.before.batches : 0) + ' 个批次');
       return;
@@ -2021,6 +2603,19 @@ document.addEventListener('click', async ev => {
 
 document.addEventListener('change', async ev => {
   const el = ev.target;
+  if (el.dataset?.act === 'report-entity') {
+    S.monthlyReport.entity = el.value;
+    await renderMonthlyReport();
+    $('#pane [data-act="report-entity"]')?.focus({ preventScroll: true });
+    return;
+  }
+  if (el.dataset?.act === 'report-month') {
+    if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(el.value)) { el.value = S.monthlyReport.month; return; }
+    S.monthlyReport.month = el.value;
+    await renderMonthlyReport();
+    $('#pane [data-act="report-month"]')?.focus({ preventScroll: true });
+    return;
+  }
   if (el.id === 'b-entity') { S.batch.entity = el.value; S.err = ''; await render(); return; }
   if (el.id === 'b-period') {
     const v = String(el.value || '').slice(0, 7);
@@ -2030,7 +2625,6 @@ document.addEventListener('change', async ev => {
   if (el.id === 'b-operator') { localStorage.setItem('v11.op', el.value); return; }
   if (el.id === 'p-applicant') {
     S.planBatch.applicant = el.value.trim();
-    if (S.planBatch.applicant) localStorage.setItem('v11.applicant', S.planBatch.applicant);
     return;
   }
   if (el.id === 'p-entity') { S.planBatch.entity = el.value; await render(); return; }
@@ -2046,7 +2640,8 @@ document.addEventListener('change', async ev => {
     const prev = S.pick[id] || {};
     const keep = prev.code && (smByCode(prev.code) || {}).l1 === el.value;
     S.pick[id] = { l1: el.value, code: keep ? prev.code : '' };
-    await render();
+    if (!refreshFlowRow(id)) await render();
+    refreshFlowBar(id);
     return;
   }
   // 人工识别：冲减下拉（选二级科目 = 按该科目冲减；空 = 正常记账）
@@ -2057,8 +2652,8 @@ document.addEventListener('change', async ev => {
     const v = el.value || '';
     S.pick[id] = { l1: prev.l1, code: v || ((row && row.code) || ''), offset: !!v };
     S.offOpen.delete(id);      // 选完收起下拉
-    await render();
-    return;
+    if (!refreshFlowRow(id)) await render();
+    refreshFlowBar(id);
     return;
   }
 
@@ -2091,7 +2686,7 @@ document.addEventListener('change', async ev => {
   if (t.dataset.act === 'water-start') { S.waterStart = el.value; await render(); return; }
   if (t.dataset.act === 'water-end') { S.waterEnd = el.value; await render(); return; }
   if (t.dataset.act === 'entity') { S.entity = el.value; S.sel.clear(); await render(); return; }
-  if (t.dataset.act === 'period') { S.period = el.value; await render(); return; }
+  if (t.dataset.act === 'period') { S.period = el.value; S.drillRange = null; await render(); return; }
   if (t.dataset.act === 'drill-bank') { S.drillBank = el.value; await render(); return; }
   if (t.dataset.act === 'drill-month') { S.drillMonth = el.value; await render(); return; }
   if (t.dataset.act === 'drill-dir2sel') { S.drillDir2 = el.value || 'both'; await render(); return; }
@@ -2099,8 +2694,8 @@ document.addEventListener('change', async ev => {
   if (t.dataset.act === 'drill-srcsel') { S.drillSrc = el.value; await render(); return; }
   if (t.dataset.act === 'drill-amt') { S.drillAmt = Number(el.value) || 0; await render(); return; }
   if (t.dataset.act === 'safe') {
-    await post('/api/safe', { entity: t.dataset.e, safeLine: Number(el.value) * 10000 });
-    await loadMeta(); await render(); return;
+    if (el.reportValidity()) await saveCompanySafety(t.dataset.e, el.value ? el.valueAsNumber : 0, [el]);
+    return;
   }
   if (t.dataset.act === 'restricted') {
     await post('/api/restricted', { entity: t.dataset.entity, bank: t.dataset.bank, account: t.dataset.ac, amount: Number(el.value) || 0 });
@@ -2115,8 +2710,33 @@ document.addEventListener('click', ev => {
   box.closest('tr').classList.toggle('picked', box.checked);
 });
 
+document.addEventListener('keydown', ev => {
+  const target = ev.target.closest?.('rect[data-act="structure-drill"]');
+  if (target && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+});
+
 document.addEventListener('input', ev => {
+  const field = ev.target.dataset?.reportNote;
+  if (field === 'review') {
+    const entry = S.monthlyReport.drafts.get(S.monthlyReport.data?.key);
+    if (!entry) return;
+    entry.fields[field] = ev.target.value;
+    const status = $('[data-report-note-status]');
+    if (status) status.textContent = reportNoteStatus(entry);
+    return;
+  }
   const el = ev.target;
+  if (el?.dataset?.flowQuery !== undefined) {
+    const caret = el.selectionStart;
+    S.flowQuery = el.value;
+    if (!rerenderFlowReview()) render();
+    const next = $('[data-flow-query]');
+    if (next) {
+      next.focus({ preventScroll: true });
+      if (Number.isInteger(caret)) next.setSelectionRange(caret, caret);
+    }
+    return;
+  }
   if (el && el.dataset && el.dataset.act === 'drill-amt') {
     const lab = document.querySelector('[data-amt-lab]');
     if (lab) lab.textContent = big(Number(el.value) || 0);
@@ -2202,7 +2822,7 @@ async function handleFlowFiles(files) {
   const outRows = [];   // 文件里不属于所选期间的流水（跳过）
   for (const f of files) {
     try {
-      const raw = await readFileRows(f);
+      const raw = await readFileRows(f, b.period);   // 多工作表文件：按所选期间取对应月份那张
       if (raw.pdfInfo) {
         const owner = raw.pdfInfo.owner || '';
         const selected = E().find(e => e.short === b.entity) || {};
@@ -2251,11 +2871,12 @@ async function handleFlowFiles(files) {
   }
   const ri = await post('/api/import', { batchId: rb.batch.id, rows: allRows, submit: true });
   S.parse = { total, rows: allRows, dup: ri.dup, dupRows: ri.dupRows, repaired: ri.repaired || 0, dupInFile, hit: ri.inserted - ri.pending,
+    historyMatched: ri.historyMatched || 0,
     outPeriod: outRows.length, outMonths, errors: errors.concat(ri.errors || [], pdfWarnings) };
   S.batch.id = ri.batchDropped ? null : rb.batch.id;
   S.batch.status = ri.batchDropped ? '' : 'parsed';
   await syncBatchState();
-  S.pick = {}; S.flowFilter = 'un';
+  S.pick = {}; S.flowFilter = 'un'; S.flowQuery = '';
   S.batch.file = files.map(f => f.name).join('、');   // 解析结果卡要显示文件名
   await loadMeta(); await loadSnap(); await render();
   const skipMsg = outRows.length ? `；另有 ${outRows.length} 笔不属于 ${b.period} 已跳过` : '';
@@ -2268,12 +2889,23 @@ async function sha256(s) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
 }
+function savePlanUpload(batch, applicant) {
+  return post('/api/plan', {
+    entity: batch.entity, period: batch.period, fileName: batch.file, rows: batch.rows,
+    operator: applicant, uploadedBy: opName()
+  });
+}
+
 async function handlePlanFile(file) {
   if (!file) return;
   const b = S.planBatch;
-  if (!b.entity || !b.period) return toast('请先选择公司与期间');
+  const { entity, period } = b;
+  if (!entity || !period) return toast('请先选择公司与期间');
+  const applicant = $('#p-applicant').value.trim();
+  if (!applicant) return toast('请填写申请人');
   try {
     const raw = await readFileRows(file);
+    if (S.planBatch !== b || b.entity !== entity || b.period !== period) return;
     const hi = raw.findIndex(r => (r || []).some(c => String(c).includes('科目')));
     const hdr = raw[hi] || [];
     const idx = name => hdr.findIndex(h => String(h).replace(/\s/g, '').includes(name));
@@ -2298,14 +2930,16 @@ async function handlePlanFile(file) {
     if (!out.length) { S.planBatch.issues = ['没有解析到有效计划行'].concat(issues); await render(); return; }
     S.planBatch.rows = out; S.planBatch.file = file.name; S.planBatch.issues = issues; S.planStep = 2;
     // 校验通过即落库成「可编辑」批次：数据不丢，审批前不参与预实
-    const r = await post('/api/plan', {
-      entity: b.entity, period: b.period, fileName: file.name, rows: out, operator: opName()
-    });
-    if (r.error) { S.planBatch.issues = issues.concat(r.error); await render(); return; }
-    S.planBatch.id = r.batch;
+    const r = await savePlanUpload(b, applicant);
+    if (r.error) { b.issues = issues.concat(r.error); await render(); return; }
+    if (S.planBatch === b && b.entity === entity && b.period === period) {
+      b.id = r.batch;
+      b.applicant = applicant;
+    }
+    localStorage.setItem('v11.applicant', applicant);
     await loadMeta(); await render();
     toast(`解析 ${out.length} 行，已保存至数仓（${stamp()}）· 批次 #${r.batch}`);
-  } catch (e) { S.planBatch.issues = [e.message]; await render(); }
+  } catch (e) { b.issues = [e.message]; await render(); }
 }
 
 /* 打开已落库的计划批次（含变更版本） */
@@ -2316,7 +2950,8 @@ async function openPlanBatch(id) {
   S.planBatch = {
     id: b.id, entity: b.entity, period: b.period, file: b.file_name || '',
     rows: d.rows.map(r => ({ entity: r.entity, period: r.period, direction: r.direction, l1: r.l1, l2: r.l2, code: r.code, amount: r.amount, note: r.note })),
-    issues: [], applicant: b.operator || ''
+    issues: [], applicant: b.operator || '',
+    lastAction: d.lastAction || null          /* 最近一次驳回/撤回：{action, reason, operator, at} */
   };
   S.planStep = 2;
   await loadMeta(); await render();

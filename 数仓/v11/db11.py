@@ -16,6 +16,7 @@ import sqlite3
 import datetime
 import fnmatch
 import unicodedata
+from contextlib import closing
 import history_match
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,6 +103,7 @@ def init_db(reset=False):
     seed(c)
     _ensure_columns(c)      # 种子写入后回填内部往来标识
     _seed_restricted(c)
+    _clear_excluded_restrictions(c)
     _offset_view(c)         # 按冲减口径重建 v_month_agg（幂等）
     st = sync_rules(c)      # 规则库 → match_rule（幂等，每次启动都同步）
     if not st.get("ok"):
@@ -855,7 +857,16 @@ def _offset_view(c):
         pass
 
 
-def restricted_kind_of(c, cp, memo, is_internal=0):
+def _restricted_exclusion(entity, direction, cp, memo):
+    # 业务主体专属例外不随公开仓库发布。
+    return ("", "")
+
+
+def _clear_excluded_restrictions(c, operator="受限资金规则维护"):
+    return {}
+
+
+def restricted_kind_of(c, cp, memo, is_internal=0, *, entity="", direction=""):
     """受限资金自动识别：摘要 + 对方户名命中 restricted_rule 关键词 → 返回受限类别。
     内部往来一律不打受限标签（两类标签不混用）；科目分类不受影响。"""
     if is_internal:
@@ -863,7 +874,10 @@ def restricted_kind_of(c, cp, memo, is_internal=0):
     text = re.sub(r"\s+", "", str(cp or "") + str(memo or "")).upper()
     if not text:
         return ""
+    excluded, _ = _restricted_exclusion(entity, direction, cp, memo)
     for r in c.execute("SELECT id,kind,keyword FROM restricted_rule WHERE enabled=1 ORDER BY id"):
+        if r["kind"] == excluded:
+            continue
         kw = (r["keyword"] or "").upper().strip()
         if kw and kw in text:
             c.execute("UPDATE restricted_rule SET hit_count=hit_count+1, last_hit=? WHERE id=?", (now(), r["id"]))
@@ -940,9 +954,10 @@ def _repair_dup(c, old, r, key):
         return 0
     if fill_cp:
         # 对方户名变了会影响受限资金识别，就地重算标签（不动科目）
-        cur = c.execute("SELECT l1,l2 FROM flow_raw WHERE id=?", (old["id"],)).fetchone()
-        rk = restricted_kind_of(c, cp, r.get("memo", ""),
-                                _is_internal_subject(c, cur["l1"] if cur else "", cur["l2"] if cur else ""))
+        cur = c.execute("SELECT l1,l2,entity,direction,memo FROM flow_raw WHERE id=?", (old["id"],)).fetchone()
+        rk = restricted_kind_of(c, cp, cur["memo"],
+                                _is_internal_subject(c, cur["l1"], cur["l2"]),
+                                entity=cur["entity"], direction=cur["direction"])
         sets.append("restricted_kind=?")
         vals.append(rk)
     sets += ["biz_key=?", "updated_at=?"]
@@ -959,7 +974,7 @@ def import_rows(batch_id, rows, operator="操作员", submit=True):
     if not b:
         c.close()
         return {"error": "批次不存在"}
-    inserted = pending = dup = repaired = 0
+    inserted = pending = dup = repaired = history_matched = 0
     skipped_period = 0
     skipped_months = {}
     dup_rows, errors = [], []
@@ -1014,12 +1029,14 @@ def import_rows(batch_id, rows, operator="操作员", submit=True):
                 code, rule_id, basis = None, None, "冲销候选未匹配原笔（%s），留空待人工" % off["kw"]
             else:
                 code, rule_id, basis = classify(c, dir_, r.get("cp", ""), r.get("memo", ""), entity, amount, r.get("account", ""))
+            if code and str(basis or '').startswith("人工历史"):
+                history_matched += 1
             if code not in sm_cache:
                 sm_cache[code] = c.execute("SELECT * FROM subject_map WHERE code=?", (code,)).fetchone() if code else None
             sm = sm_cache[code]
             # 受限标签：内部往来不参与识别（两类标签不混用）
             rk = restricted_kind_of(c, r.get("cp", ""), r.get("memo", ""),
-                                    (sm["is_internal"] if sm else 0) or 0)
+                                    (sm["is_internal"] if sm else 0) or 0, entity=entity, direction=dir_)
             status = "draft" if not submit else ("confirmed" if code else "pending")
             if off and off.get("id"):
                 conf = off["note"]
@@ -1072,7 +1089,7 @@ def import_rows(batch_id, rows, operator="操作员", submit=True):
     c.commit()
     c.close()
     return {"inserted": inserted, "pending": pending, "dup": dup, "dupRows": dup_rows,
-            "repaired": repaired,
+            "repaired": repaired, "historyMatched": history_matched,
             "errors": errors, "batchDropped": dropped,
             "skippedPeriod": skipped_period, "skippedMonths": skipped_months}
 
@@ -1142,7 +1159,8 @@ def confirm_flows(ids, code, operator="操作员"):
             if not ok:
                 errors.append("#%d %s" % (fid, why))
                 continue
-        rk = restricted_kind_of(c, f["counterparty"], f["memo"], sm["is_internal"] or 0)
+        rk = restricted_kind_of(c, f["counterparty"], f["memo"], sm["is_internal"] or 0,
+                                entity=f["entity"], direction=f["direction"])
         if is_off:
             rk = ""
         c.execute("""UPDATE flow_raw SET code=?,l1=?,l2=?,sub_detail=?,cf_section=?,cf_item=?,restricted_kind=?,
@@ -1214,7 +1232,8 @@ def save_flow_assignments(batch_id, items, operator="操作员"):
         if new_vals == old_vals and new_offset == old_offset:
             saved += 1          # 选的就是库里已有的科目/冲减标记：不写、不标脏
             continue
-        rk = restricted_kind_of(c, f["counterparty"], f["memo"], (sm["is_internal"] if new_vals[0] else 0) or 0)
+        rk = restricted_kind_of(c, f["counterparty"], f["memo"], (sm["is_internal"] if new_vals[0] else 0) or 0,
+                                entity=f["entity"], direction=f["direction"])
         # 冲减行金额会被取负计入反方向，受限标签只对真实收支有意义 —— 冲减行不打受限
         if new_offset:
             rk = ""
@@ -1384,7 +1403,8 @@ def edit_flow(fid, patch, operator="操作员", reason=""):
     # 摘要/对方/科目改动后重算受限标签（冲减行不打受限）
     g = c.execute("SELECT * FROM flow_raw WHERE id=?", (fid,)).fetchone()
     smk = c.execute("SELECT is_internal FROM subject_map WHERE code=?", (g["code"] or "",)).fetchone()
-    rk = restricted_kind_of(c, g["counterparty"], g["memo"], (smk["is_internal"] if smk else 0) or 0)
+    rk = restricted_kind_of(c, g["counterparty"], g["memo"], (smk["is_internal"] if smk else 0) or 0,
+                            entity=g["entity"], direction=g["direction"])
     c.execute("UPDATE flow_raw SET restricted_kind=? WHERE id=?",
               ("" if new_off else rk, fid))
     # 已确认批次里做了修改 → 批次退回 parsed（等待重新确认），申请层面恢复可编辑提示
@@ -1439,22 +1459,25 @@ def _plan_write_items(c, bid, entity, period, rows, status):
                    r.get("note", ""), status))
 
 
-def plan_import(entity, period, file_name, rows, operator="操作员", approve=False):
+def plan_import(entity, period, file_name, rows, operator="操作员", approve=False, uploaded_by=None):
     """上传校验通过后落库（默认 parsed：可编辑、不参与预实）。
 
     同一主体同一期间重复上传不报唯一约束错：
       - 有「审批中」批次 → 返回错误，提示先撤回/驳回
       - 有可编辑批次 → 覆盖该批次明细（不新增申请记录）
-      - 只有「已审批」版本 → 自动按「发起变更」生成 v+1 的可编辑批次，审批通过后覆盖口径
+      - 只有「已审批」版本 → 先撤回，再上传
+
+    operator 是批次的申请人，uploaded_by 是重传留痕的操作人。
     """
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     inflow, outflow = _plan_totals(rows)
     same = [dict(r) for r in c.execute(
         "SELECT * FROM plan_batch WHERE entity=? AND period=? ORDER BY id DESC", (entity, period))]
     sub = next((x for x in same if x["status"] == "submitted"), None)
     if sub and not approve:
         c.close()
-        return {"error": "该期间已有审批中的计划批次 #%s，请先「撤回」或「驳回」后再上传" % sub["id"]}
+        return {"error": "该期间已有审批中的计划批次 #%s，请先「驳回」后再上传" % sub["id"]}
     draft = next((x for x in same if x["status"] in PLAN_EDITABLE), None)
     if draft and not approve:
         c.execute("DELETE FROM plan_item WHERE batch_id=?", (draft["id"],))
@@ -1463,7 +1486,7 @@ def plan_import(entity, period, file_name, rows, operator="操作员", approve=F
                      operator=COALESCE(NULLIF(?,''), operator), updated_at=? WHERE id=?""",
                   (file_name, len(rows), inflow, outflow, operator, now(), draft["id"]))
         c.execute("""INSERT INTO audit_log(target_type,target_id,action,operator,created_at)
-                     VALUES('plan_batch',?,'reupload',?,?)""", (draft["id"], operator, now()))
+                     VALUES('plan_batch',?,'reupload',?,?)""", (draft["id"], uploaded_by or operator, now()))
         bump_agg(c)
         c.commit()
         c.close()
@@ -1472,17 +1495,17 @@ def plan_import(entity, period, file_name, rows, operator="操作员", approve=F
     approved = next((x for x in same if x["status"] == "approved"), None)
     if approved and not approve:
         c.close()
-        return {"error": "该期间已有已审批计划 #%s，请先「撤回」后再重新导入（撤回后该版本退出预实，重新导入为覆盖）" % approved["id"]}
-    status = "approved" if approve else "parsed"
+        return {"error": "该期间已有已审批计划 #%s，请先撤回，再申请上传新批次" % approved["id"]}
+    status = "submitted" if approve else "parsed"
     c.execute("""INSERT INTO plan_batch(entity,period,file_name,n_rows,inflow,outflow,version,status,
-                 operator,created_at,updated_at,approved_at,approved_by)
-                 VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?)""",
-              (entity, period, file_name, len(rows), inflow, outflow, status, operator, now(), now(),
-               now() if approve else None, operator if approve else None))
+                 operator,created_at,updated_at)
+                 VALUES(?,?,?,?,?,?,1,?,?,?,?)""",
+              (entity, period, file_name, len(rows), inflow, outflow, status, operator, now(), now()))
     bid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
     _plan_write_items(c, bid, entity, period, rows, status)
     if approve:
         plan_approve(bid, operator, _c=c)
+        status = "approved"
     bump_agg(c)
     c.commit()
     c.close()
@@ -1493,9 +1516,31 @@ def _plan_batch(c, bid):
     return c.execute("SELECT * FROM plan_batch WHERE id=?", (bid,)).fetchone()
 
 
+def plan_update_applicant(bid, applicant, operator="操作员"):
+    """更正当前计划批次的申请人，保留计划明细及审批信息。"""
+    if not isinstance(applicant, str) or not applicant.strip():
+        return {"error": "请填写申请人"}
+    applicant = applicant.strip()
+    with closing(conn()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        b = _plan_batch(c, bid)
+        if not b:
+            return {"error": "计划批次不存在"}
+        if b["status"] not in (*PLAN_EDITABLE, "submitted", "approved"):
+            return {"error": "该历史批次仅供查看"}
+        if applicant != b["operator"]:
+            at = now()
+            c.execute("UPDATE plan_batch SET operator=?, updated_at=? WHERE id=?", (applicant, at, bid))
+            c.execute("""INSERT INTO audit_log(target_type,target_id,action,field,before_val,after_val,operator,created_at)
+                         VALUES('plan_batch',?,'update_applicant','operator',?,?,?,?)""",
+                      (bid, b["operator"], applicant, operator, at))
+        return {"ok": True, "applicant": applicant}
+
+
 def plan_update_rows(bid, rows, operator="操作员"):
     """编辑可编辑状态下的计划批次（整批替换明细）。"""
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     b = _plan_batch(c, bid)
     if not b:
         c.close()
@@ -1518,6 +1563,7 @@ def plan_update_rows(bid, rows, operator="操作员"):
 
 def plan_submit(bid, operator="操作员"):
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     b = _plan_batch(c, bid)
     if not b:
         c.close()
@@ -1536,30 +1582,30 @@ def plan_submit(bid, operator="操作员"):
 
 
 def plan_withdraw(bid, operator="操作员", reason="撤回修改"):
-    c = conn()
-    b = _plan_batch(c, bid)
-    if not b:
-        c.close()
-        return {"error": "计划批次不存在"}
-    if b["status"] not in ("submitted", "approved"):
-        c.close()
-        return {"error": "只有「审批中」或「已审批」的批次可以撤回，当前为 %s" % b["status"]}
-    before = b["status"]
-    # 撤回 = 终态：批次置 withdrawn，不可再编辑，需重新建申请上传
-    c.execute("""UPDATE plan_batch SET status='withdrawn', approved_at=NULL, approved_by=NULL, updated_at=?
-                 WHERE id=?""", (now(), bid))
-    c.execute("UPDATE plan_item SET status='withdrawn' WHERE batch_id=?", (bid,))
-    c.execute("""INSERT INTO audit_log(target_type,target_id,action,before_val,after_val,operator,reason,created_at)
-                 VALUES('plan_batch',?,'withdraw',?,'withdrawn',?,?,?)""",
-              (bid, before, operator, reason, now()))
-    bump_agg(c)
-    c.commit()
-    c.close()
-    return {"ok": True, "status": "withdrawn", "from": before, "at": now()}
+    with closing(conn()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        b = _plan_batch(c, bid)
+        if not b:
+            return {"error": "计划批次不存在"}
+        before = b["status"]
+        if before == "withdrawn":
+            return {"ok": True, "status": "withdrawn", "already": True, "at": b["updated_at"]}
+        if before not in ("submitted", "approved"):
+            return {"error": "只有「审批中」或「已审批」的批次可以撤回，当前为 %s" % before}
+        at = now()
+        c.execute("""UPDATE plan_batch SET status='withdrawn', approved_at=NULL, approved_by=NULL, updated_at=?
+                     WHERE id=?""", (at, bid))
+        c.execute("UPDATE plan_item SET status='withdrawn' WHERE batch_id=?", (bid,))
+        c.execute("""INSERT INTO audit_log(target_type,target_id,action,before_val,after_val,operator,reason,created_at)
+                     VALUES('plan_batch',?,'withdraw',?,'withdrawn',?,?,?)""",
+                  (bid, before, operator, reason, at))
+        bump_agg(c)
+        return {"ok": True, "status": "withdrawn", "from": before, "at": at}
 
 
 def plan_reject(bid, reason="", operator="审批人"):
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     b = _plan_batch(c, bid)
     if not b:
         c.close()
@@ -1580,16 +1626,18 @@ def plan_reject(bid, reason="", operator="审批人"):
 
 def plan_approve(bid, operator="审批人", _c=None):
     """审批通过：同主体同期间的旧「已审批」版本置 superseded（保留历史），本版写库。"""
-    c = _c or conn()
+    if _c is None:
+        with closing(conn()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            return plan_approve(bid, operator, _c=c)
+    c = _c
     b = _plan_batch(c, bid)
     if not b:
-        if not _c:
-            c.close()
         return {"error": "计划批次不存在"}
-    if b["status"] in ("approved",):
-        if not _c:
-            c.close()
+    if b["status"] == "approved":
         return {"ok": True, "status": "approved", "already": True}
+    if b["status"] != "submitted":
+        return {"error": "只有「审批中」的批次可以审批通过"}
     c.execute("""UPDATE plan_batch SET status='superseded', updated_at=?
                  WHERE entity=? AND period=? AND status='approved' AND id<>?""",
               (now(), b["entity"], b["period"], bid))
@@ -1602,9 +1650,6 @@ def plan_approve(bid, operator="审批人", _c=None):
     c.execute("""INSERT INTO audit_log(target_type,target_id,action,before_val,after_val,operator,created_at)
                  VALUES('plan_batch',?,'approve',?,'approved',?,?)""", (bid, b["status"], operator, now()))
     bump_agg(c)
-    if not _c:
-        c.commit()
-        c.close()
     return {"ok": True, "status": "approved", "at": now()}
 
 
@@ -1615,13 +1660,22 @@ def plan_batch_rows(bid):
         c.close()
         return {"error": "计划批次不存在"}
     rows = [dict(r) for r in c.execute("SELECT * FROM plan_item WHERE batch_id=? ORDER BY id", (bid,))]
+    # 最近一次「驳回 / 撤回」的原因：撤回只写 audit_log，页面要回显得单独带出来
+    last = c.execute("""SELECT action, reason, operator, created_at FROM audit_log
+                        WHERE target_type='plan_batch' AND target_id=? AND action IN ('reject','withdraw')
+                        ORDER BY id DESC LIMIT 1""", (bid,)).fetchone()
     c.close()
-    return {"batch": dict(b), "rows": rows}
+    out = {"batch": dict(b), "rows": rows}
+    if last and (last["reason"] or "").strip():
+        out["lastAction"] = {"action": last["action"], "reason": last["reason"],
+                             "operator": last["operator"], "at": last["created_at"]}
+    return out
 
 
 def plan_change(bid, operator="操作员"):
     """已审批批次发起变更：复制明细生成 version+1 的 parsed 批次，旧版继续生效。"""
     c = conn()
+    c.execute("BEGIN IMMEDIATE")
     b = _plan_batch(c, bid)
     if not b:
         c.close()
@@ -1682,6 +1736,59 @@ def fx_set(pair, rate, effective_date, operator="操作员"):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- 资金月报
+MONTHLY_NOTE_FIELDS = ("review", "actions", "risks")
+
+
+def _monthly_note_scope(c, entity, month):
+    if not isinstance(month, str) or not re.fullmatch(r"[1-9]\d{3}-(0[1-9]|1[0-2])", month):
+        return "请选择有效的报告月份"
+    if entity != "ALL" and (
+        not isinstance(entity, str) or not c.execute("SELECT 1 FROM dim_entity WHERE short=?", (entity,)).fetchone()
+    ):
+        return "请选择有效的公司范围"
+    return ""
+
+
+def _monthly_report_note(c, entity, month):
+    r = c.execute("SELECT * FROM monthly_report_note WHERE entity=? AND month=?", (entity, month)).fetchone()
+    return dict(r) if r else {
+        "entity": entity, "month": month, "revision": 0, "updated_at": "",
+        **dict.fromkeys(MONTHLY_NOTE_FIELDS, "")
+    }
+
+
+def monthly_report_note(entity, month):
+    with closing(conn()) as c:
+        error = _monthly_note_scope(c, entity, month)
+        return {"error": error} if error else {"note": _monthly_report_note(c, entity, month)}
+
+
+def save_monthly_report_note(entity, month, revision, fields):
+    if not isinstance(fields, dict) or any(
+        not isinstance(fields.get(k), str) or len(fields[k]) > 4000 for k in MONTHLY_NOTE_FIELDS
+    ):
+        return {"error": "每栏可填写最多 4,000 个字符"}
+    if type(revision) is not int or revision < 0:
+        return {"error": "月报复盘版本无效，请刷新后重试"}
+    with closing(conn()) as c, c:
+        error = _monthly_note_scope(c, entity, month)
+        if error:
+            return {"error": error}
+        c.execute("BEGIN IMMEDIATE")
+        current = _monthly_report_note(c, entity, month)
+        if all(fields[k] == current[k] for k in MONTHLY_NOTE_FIELDS):
+            return {"note": current}
+        if revision != current["revision"]:
+            return {"conflict": True, "note": current}
+        c.execute("""INSERT INTO monthly_report_note(entity,month,review,actions,risks,revision,updated_at)
+                     VALUES(?,?,?,?,?,1,?)
+                     ON CONFLICT(entity,month) DO UPDATE SET review=excluded.review, actions=excluded.actions,
+                         risks=excluded.risks,revision=monthly_report_note.revision+1,updated_at=excluded.updated_at""",
+                  (entity, month, *(fields[k] for k in MONTHLY_NOTE_FIELDS), now()))
+        return {"note": _monthly_report_note(c, entity, month)}
+
+
 # ---------------------------------------------------------------- 清空业务数据（保留主数据/映射/规则/汇率）
 def reset_business_data():
     c = conn()
@@ -1691,7 +1798,7 @@ def reset_business_data():
         "planItems": c.execute("SELECT COUNT(*) n FROM plan_item").fetchone()["n"],
         "planBatches": c.execute("SELECT COUNT(*) n FROM plan_batch").fetchone()["n"],
     }
-    for t in ("flow_raw", "import_batch", "plan_item", "plan_batch", "audit_log"):
+    for t in ("flow_raw", "import_batch", "plan_item", "plan_batch", "monthly_report_note", "audit_log"):
         c.execute("DELETE FROM %s" % t)
     # 只删人工反写规则，skill 种子规则与映射表保留
     c.execute("DELETE FROM match_rule WHERE source='manual_back'")
@@ -1716,6 +1823,26 @@ def _seq_list(c, table):
     return list(reversed(rows))[:100]
 
 
+def _plan_batches(c):
+    """计划批次列表：附带最近一次「驳回 / 撤回」的原因，列表页直接看得到。"""
+    rows = _seq_list(c, "plan_batch")
+    last = {}
+    for r in c.execute("""SELECT target_id, action, reason, operator, created_at FROM audit_log
+                          WHERE target_type='plan_batch' AND action IN ('reject','withdraw')
+                          ORDER BY id"""):
+        if (r["reason"] or "").strip():
+            last[r["target_id"]] = {"action": r["action"], "reason": r["reason"],
+                                    "operator": r["operator"], "at": r["created_at"]}
+    for r in rows:
+        a = last.get(r["id"])
+        if a:
+            r["last_action"] = a["action"]
+            r["last_reason"] = a["reason"]
+            r["last_reason_at"] = a["at"]
+            r["last_reason_by"] = a["operator"]
+    return rows
+
+
 def meta():
     c = conn()
     out = {
@@ -1728,7 +1855,7 @@ def meta():
         "rulesVersion": (c.execute("SELECT v FROM agg_meta WHERE k='rulebook_version'").fetchone() or {"v": ""})["v"],
         "rulesSyncedAt": (c.execute("SELECT v FROM agg_meta WHERE k='rulebook_synced_at'").fetchone() or {"v": ""})["v"],
         "batches": _seq_list(c, "import_batch"),
-        "planBatches": _seq_list(c, "plan_batch"),
+        "planBatches": _plan_batches(c),
         "safeLines": {r["entity"]: r["safe_line"] for r in c.execute("SELECT * FROM entity_rule")},
         "restrictedRules": [dict(r) for r in c.execute("SELECT * FROM restricted_rule ORDER BY kind, id")],
         "counts": {
@@ -1736,7 +1863,7 @@ def meta():
             "confirmed": c.execute("SELECT COUNT(*) n FROM flow_raw WHERE status='confirmed'").fetchone()["n"],
             "pending": c.execute("SELECT COUNT(*) n FROM flow_raw WHERE status='pending'").fetchone()["n"],
             "draft": c.execute("SELECT COUNT(*) n FROM flow_raw WHERE status='draft'").fetchone()["n"],
-            "plans": c.execute("SELECT COUNT(*) n FROM plan_item WHERE status='approved'").fetchone()["n"],
+            "plans": c.execute("SELECT COUNT(*) n FROM v_plan_approved").fetchone()["n"],
         },
         "db": DB_PATH,
     }
@@ -1750,16 +1877,16 @@ def _period_filter(period):
     months = [r["p"] for r in c.execute(
         "SELECT DISTINCT substr(txn_date,1,7) p FROM flow_raw WHERE status='confirmed' ORDER BY p")]
     pmonths = [r["p"] for r in c.execute(
-        "SELECT DISTINCT period p FROM plan_item WHERE status='approved' ORDER BY p")]
+        "SELECT DISTINCT period p FROM v_plan_approved ORDER BY p")]
     c.close()
     allm = sorted(set(months) | set(pmonths))
+    if period and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):
+        return period, period, months, allm
     if not allm:
         return None, None, months, allm
     cur = months[-1] if months else allm[-1]
     if not period or period == "ALL":
         return allm[0], allm[-1], months, allm
-    if re.match(r"^\d{4}-\d{2}$", period):
-        return period, period, months, allm
     if re.match(r"^Q[1-4]$", period):
         y = cur[:4]
         q = int(period[1])
@@ -1780,6 +1907,36 @@ def _period_filter(period):
         end_y = allm[-1] if (allm and allm[-1][:4] == y and allm[-1] > cur) else cur
         return y + "-01", end_y, months, allm
     return allm[0], allm[-1], months, allm
+
+
+def _same_time_balance_order(records):
+    """对同一账户、同一秒且能形成唯一余额链的流水恢复先后顺序。"""
+    groups = {}
+    for r in records:
+        if r["txn_time"] and r["date"] == r["txn_date"]:
+            key = (r["entity"], r["bank"], r["account"], r["date"], r["txn_time"])
+            groups.setdefault(key, []).append(r)
+    order = {}
+    for tied in groups.values():
+        if len(tied) < 2:
+            continue
+        after = {r["id"]: round(r["balance"] * 100) for r in tied}
+        starts = {}
+        for r in tied:
+            signed = round(r["amount"] * 100) * (1 if r["direction"] == "收" else -1)
+            starts.setdefault(after[r["id"]] - signed, []).append(r["id"])
+        first = starts.keys() - set(after.values())
+        if len(first) != 1 or any(len(ids) != 1 for ids in starts.values()):
+            continue
+        chain = []
+        current = next(iter(first))
+        while current in starts and len(chain) < len(tied):
+            rid = starts[current][0]
+            chain.append(rid)
+            current = after[rid]
+        if len(set(chain)) == len(tied):
+            order.update({rid: index for index, rid in enumerate(chain)})
+    return order
 
 
 def snapshot(entity="ALL", period="YTD"):
@@ -1837,17 +1994,24 @@ def snapshot(entity="ALL", period="YTD"):
         r["group_elim"] = fl[1]
 
     plans = [dict(r) for r in c.execute(
-        "SELECT * FROM plan_item WHERE status='approved'" +
+        "SELECT * FROM v_plan_approved WHERE 1=1" +
         (" AND entity=?" if entity and entity != "ALL" else "") +
         (" AND period BETWEEN ? AND ?" if start else "") + " ORDER BY period, direction, l1, l2",
         ([entity] if entity and entity != "ALL" else []) + ([start, end] if start else []))]
     for p in plans:
         p["is_internal"] = 1 if p.get("l1") == "内部往来" else 0
 
-    # 余额：每账户期间末最后一条带余额的流水
+    # 余额：按时点、同秒余额链取最后一条。原流水和入库顺序不可互相替代。
+    balance_rows = c.execute("""SELECT id,entity,bank,account,txn_date,txn_time,direction,amount,balance,
+                                      COALESCE(NULLIF(balance_date,''),txn_date) AS date
+                                 FROM flow_raw WHERE status='confirmed' AND balance IS NOT NULL""").fetchall()
+    balance_order = _same_time_balance_order(balance_rows)
+    for r in rows:
+        if r["id"] in balance_order:
+            r["balance_order"] = balance_order[r["id"]]
     bal = {}
-    for r in c.execute("SELECT entity,bank,account,COALESCE(NULLIF(balance_date,''),txn_date) AS txn_date,balance FROM flow_raw WHERE status='confirmed' AND balance IS NOT NULL ORDER BY COALESCE(NULLIF(balance_date,''),txn_date), id"):
-        if start and r["txn_date"][:7] > end:
+    for r in sorted(balance_rows, key=lambda r: (r["date"], r["txn_time"] or "", balance_order.get(r["id"], r["id"]))):
+        if start and r["date"][:7] > end:
             continue
         bal[(r["entity"], r["bank"], r["account"])] = r
 
@@ -1863,12 +2027,36 @@ def snapshot(entity="ALL", period="YTD"):
         "entity": entity, "period": period, "start": start, "end": end,
         "months": months, "allMonths": allm,
         "rows": rows, "plans": plans, "accounts": accs, "entities": list(ents.values()),
-        "balances": [{"entity": k[0], "bank": k[1], "account": k[2], "balance": v["balance"], "date": v["txn_date"]}
+        "balances": [{"entity": k[0], "bank": k[1], "account": k[2], "balance": v["balance"], "date": v["date"]}
                      for k, v in bal.items()],
         "fx": fxmap, "missingFx": sorted(missing_fx), "pending": pending, "aggAt": agg_at,
         "internal": internal,
         "restricted": restricted_summary(ents, fxmap, entity, end, bal),
     }
+
+
+def _restricted_cash_rows(rows):
+    """保证金按已缴存的对手方滚动核算，仅将可匹配的明确退回计入抵扣。"""
+    outstanding = {}
+    for r in rows:
+        if r["restricted_kind"] != "保证金":
+            yield r
+            continue
+        cp = re.sub(r"(?:[一二三四五六七八九十\d]+号)?保证金(?:专户|账户|户)$", "", _rule_text(r["counterparty"]))
+        key = (r["entity"], r["bank"] or "", r["account"] or "", cp)
+        cents = round(r["amount"] * 100)
+        if r["direction"] == "支":
+            if cp:
+                outstanding[key] = outstanding.get(key, 0) + cents
+            yield r
+            continue
+        memo = _rule_text(r["memo"])
+        if not cp or not re.search(r"(?:退回|退还|返还|退)保证金|保证金(?:退款|退回|退还|返还)", memo):
+            continue
+        matched = min(outstanding.get(key, 0), cents)
+        if matched > 0:
+            outstanding[key] -= matched
+            yield dict(r, restricted_amount=matched / 100)
 
 
 def restricted_summary(ents, fxmap, entity="ALL", end=None, bal=None):
@@ -1884,7 +2072,7 @@ def restricted_summary(ents, fxmap, entity="ALL", end=None, bal=None):
     if end:
         sql += " AND txn_date<=?"
         args.append(end + "-31")
-    rows = [dict(r) for r in c.execute(sql + " ORDER BY txn_date, id", args)]
+    rows = list(_restricted_cash_rows(dict(r) for r in c.execute(sql + " ORDER BY txn_date, txn_time, id", args)))
     rules = [dict(r) for r in c.execute("SELECT * FROM restricted_rule ORDER BY kind, id")]
     c.close()
     bal = bal or {}
@@ -1893,7 +2081,7 @@ def restricted_summary(ents, fxmap, entity="ALL", end=None, bal=None):
         fr = {"rate": 1} if ccy == "CNY" else (fxmap.get(ccy + "/CNY") or {})
         r["ccy"] = ccy
         r["fx"] = fr.get("rate")
-        r["amt_cny"] = round(r["amount"] * r["fx"], 2) if r["fx"] else None
+        r["amt_cny"] = round(r.get("restricted_amount", r["amount"]) * r["fx"], 2) if r["fx"] else None
     agg = {}
     for r in rows:
         k = (r["entity"], r["bank"] or "", r["account"] or "", r["restricted_kind"])
@@ -1918,7 +2106,7 @@ def restricted_summary(ents, fxmap, entity="ALL", end=None, bal=None):
         o["outAmt"] = round(o["outAmt"], 2)
         b = bal.get((o["entity"], o["bank"], o["account"]))
         o["balance"] = b["balance"] if b else None
-        o["date"] = (b["txn_date"] if b else "") or o["last"]
+        o["date"] = (b["date"] if b else "") or o["last"]
         accounts.append(o)
     accounts.sort(key=lambda x: (-x["amt"], x["entity"], x["kind"]))
     kinds = {}

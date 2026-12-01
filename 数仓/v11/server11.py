@@ -91,6 +91,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(db11.meta())
             if u.path == "/api/snapshot":
                 return self._json(db11.snapshot(q.get("entity", "ALL"), q.get("period", "YTD")))
+            if u.path == "/api/monthly-report-note":
+                return self._json(db11.monthly_report_note(q.get("entity", ""), q.get("month", "")))
             if u.path == "/api/batch-rows":
                 return self._json({"rows": db11.batch_rows(int(q["batchId"]))})
             if u.path == "/api/plan-template":
@@ -192,7 +194,15 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/plan":
                 return self._json(db11.plan_import(
                     b["entity"], b["period"], b.get("fileName", ""), b.get("rows", []),
-                    b.get("operator", "操作员"), bool(b.get("approve", False))))
+                    b.get("operator", "操作员"), bool(b.get("approve", False)), b.get("uploadedBy")))
+            if u.path == "/api/monthly-report-note":
+                if not isinstance(b, dict):
+                    return self._json({"error": "月报记录格式错误"}, 400)
+                return self._json(db11.save_monthly_report_note(
+                    b.get("entity"), b.get("month"), b.get("revision"), b.get("fields")))
+            if u.path == "/api/plan/applicant":
+                return self._json(db11.plan_update_applicant(
+                    int(b["batchId"]), b.get("applicant"), b.get("operator", "操作员")))
             if u.path == "/api/plan/rows":
                 return self._json(db11.plan_update_rows(
                     int(b["batchId"]), b.get("rows", []), b.get("operator", "操作员")))

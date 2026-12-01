@@ -204,12 +204,25 @@ CREATE TABLE IF NOT EXISTS agg_meta (
   v TEXT
 );
 
+CREATE TABLE IF NOT EXISTS monthly_report_note (
+  entity     TEXT NOT NULL,
+  month      TEXT NOT NULL,
+  review     TEXT NOT NULL DEFAULT '',
+  actions    TEXT NOT NULL DEFAULT '',
+  risks      TEXT NOT NULL DEFAULT '',
+  revision   INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (entity, month)
+);
+
 -- ---------- 聚合视图（看板统一取数） ----------
 CREATE VIEW IF NOT EXISTS v_flow_actual AS
   SELECT * FROM flow_raw WHERE status = 'confirmed';
 
-CREATE VIEW IF NOT EXISTS v_plan_approved AS
-  SELECT * FROM plan_item WHERE status = 'approved';
+DROP VIEW IF EXISTS v_plan_approved;
+CREATE VIEW v_plan_approved AS
+  SELECT i.* FROM plan_item i JOIN plan_batch b ON b.id = i.batch_id
+  WHERE i.status = 'approved' AND b.status = 'approved';
 
 CREATE VIEW IF NOT EXISTS v_month_agg AS
   SELECT entity, substr(txn_date,1,7) AS period, direction,
