@@ -16,14 +16,15 @@ const S = {
   flowStep: 1,
   planStep: 1,
   batch: { entity: '', period: '', file: '', sha: '', id: null, status: '' },  // 流水申请
-  planBatch: { entity: '', period: '', rows: [], file: '', issues: [], id: null, applicant: '' },
+  planBatch: { entity: '', period: '', rows: [], file: '', issues: [], id: null },
   flowFilter: 'un',        // 人工识别筛选：un 未识别 / id 已识别 / all 全部
-  restrKind: '',           // 受限资金卡片：按类别筛选（空=全部）
+  flowQuery: '',           // 人工识别关键词定位：户名 / 摘要 / 银行 / 金额等
   pick: {},                // 人工识别页面暂存的科目选择
   sel: new Set(),
   editId: null,
   drillAct: '', drillCat: '', drillSrc: '', drillDir2: 'both', drillMonth: 'ALL', drillAmt: 0,
   vaGrain: 'month',
+  monthlyReport: { entity: 'ALL', month: '', drafts: new Map(), data: null, request: null },
   err: ''
 };
 
@@ -72,9 +73,13 @@ async function api(path, opts) {
 }
 const post = (p, body) => api(p, { method: 'POST', body: JSON.stringify(body) });
 
-async function loadMeta() { S.meta = await api('/api/meta'); }
+async function loadMeta() {
+  S.meta = await api('/api/meta');
+  S.snapKey = S.fullKey = S.prevKey = '';
+}
 async function loadSnap() {
   S.snap = await api('/api/snapshot?entity=' + encodeURIComponent(S.entity) + '&period=' + encodeURIComponent(S.period));
+  S.snapKey = '';
   return S.snap;
 }
 async function reload() { await loadSnap(); render(); }
@@ -90,6 +95,8 @@ const plans = () => (S.snap ? S.snap.plans : []);
 const fxOf = ccy => (S.snap && S.snap.fx ? S.snap.fx[ccy + '/CNY'] : null);
 
 const cny = r => (r.amt_cny == null ? 0 : r.amt_cny);
+const isWealthTransfer = r => ['理财及存款申购', '理财及存款赎回'].includes(r.sub_detail || smByCode(r.code)?.sub_detail);
+const managementFlows = list => list.filter(r => !isWealthTransfer(r));
 function agg(list) {
   let inflow = 0, outflow = 0;
   list.forEach(r => { const v = cny(r); if (r.direction === '收') inflow += v; else outflow += v; });
@@ -149,14 +156,7 @@ function monthsInSnap() {
 function rowsByMonth(m) { return rows().filter(r => r.txn_date.slice(0, 7) === m); }
 /* 月末可用余额（按账户取月末最后一条余额，折人民币） */
 function balancesAt(monthEnd) {
-  const map = new Map();
-  rows().concat().forEach(r => {
-    const date = r.balance_date || r.txn_date;
-    if (r.balance == null || date.slice(0, 7) > monthEnd.slice(0, 7)) return;
-    const k = r.entity + '|' + r.bank + '|' + (r.account || '');
-    const old = map.get(k);
-    if (!old || (date + r.id) > ((old.balance_date || old.txn_date) + old.id)) map.set(k, r);
-  });
+  const map = accountBalancesAt((S.full || S.snap).rows, monthEnd.slice(0, 7), false);
   let total = 0, missing = [];
   const seen = new Set();
   map.forEach((r, k) => {
@@ -178,27 +178,56 @@ function newerBalance(row, previous) {
   const date = row.balance_date || row.txn_date, oldDate = previous.balance_date || previous.txn_date;
   if (date !== oldDate) return date > oldDate;
   const time = row.txn_time || '', oldTime = previous.txn_time || '';
-  return time === oldTime ? Number(row.id) > Number(previous.id) : time > oldTime;
+  if (time !== oldTime) return time > oldTime;
+  if (row.balance_order != null && previous.balance_order != null) return row.balance_order > previous.balance_order;
+  return Number(row.id) > Number(previous.id);
 }
 
-function accountRows() {
-  const last = new Map();
+function accountBalancesAt(records, month, infer = true) {
+  const last = new Map(), activity = new Map(), next = new Map(), ambiguous = new Set();
+  const [year, monthNumber] = month.split('-').map(Number);
+  const nextMonth = infer && year && monthNumber ? new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 7) : '';
+  for (const r of records) {
+    const key = accountKey(r);
+    const day = r.txn_date || '';
+    const balanceDate = r.balance_date || day;
+    if (Number.isFinite(r.balance) && balanceDate && balanceDate.slice(0, 7) <= month && newerBalance(r, last.get(key))) last.set(key, r);
+    if (!nextMonth || !r.bank || !day) continue;
+    if (day.slice(0, 7) === month && day > (activity.get(key) || '')) activity.set(key, day);
+    if (day.slice(0, 7) !== nextMonth) continue;
+    const current = next.get(key);
+    const stamp = day + (r.txn_time || '');
+    const oldStamp = current ? current.txn_date + (current.txn_time || '') : '';
+    if (!current || stamp < oldStamp) { next.set(key, r); ambiguous.delete(key); }
+    else if (stamp === oldStamp) {
+      if (r.balance_order == null || current.balance_order == null) ambiguous.add(key);
+      else if (r.balance_order < current.balance_order) next.set(key, r);
+    }
+  }
+  for (const [key, day] of activity) {
+    const actual = last.get(key), first = next.get(key);
+    if ((actual?.balance_date || actual?.txn_date || '') >= day || !first || ambiguous.has(key)) continue;
+    if (!Number.isFinite(first.balance) || !Number.isFinite(first.amount) || (first.balance_date && first.balance_date !== first.txn_date)) continue;
+    const dir = first.raw_direction || first.direction;
+    const before = first.balance + (dir === '收' ? -first.amount : first.amount);
+    const monthEnd = new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10);
+    last.set(key, { ...first, balance: Math.round(before * 100) / 100, balance_date: monthEnd, balance_estimated: true });
+  }
+  return last;
+}
+
+function accountRows(snap = S.snap, end = snap?.end, records = (S.full || snap)?.rows || [], entity) {
+  const last = accountBalancesAt(records, end || '9999-12', Boolean(end));
   // 受限资金自动识别结果（按 主体|银行|账号 汇总，单位人民币）
   const autoRestr = new Map();
-  ((((S.snap || S.full) || {}).restricted || {}).accounts || []).forEach(a => {
+  ((snap || S.full)?.restricted?.accounts || []).forEach(a => {
     const k = accountKey(a);
     autoRestr.set(k, (autoRestr.get(k) || 0) + (a.amt || 0));
-  });
-  ((((S.full || S.snap) || {}).rows) || []).forEach(r => {
-    if (r.balance == null) return;
-    const balanceMonth = (r.balance_date || r.txn_date || '').slice(0, 7);
-    if (S.snap && S.snap.end && balanceMonth > S.snap.end) return;
-    const k = accountKey(r);
-    if (newerBalance(r, last.get(k))) last.set(k, r);
   });
   const out = [];
   const master = new Map();
   accounts().forEach(a => {
+    if (entity && a.entity !== entity) return;
     const key = accountKey(a), previous = master.get(key);
     // 待补登和空号是同一银行的未识别记录；补录仍指向原台账键。
     if (!previous || (!previous.restricted && a.restricted)) master.set(key, a);
@@ -207,7 +236,7 @@ function accountRows() {
   keys.forEach(k => {
     const [e, b, ac] = JSON.parse(k);
     const l = last.get(k), meta = master.get(k) || {};
-    const ccy = ENT(e).ccy || 'CNY', fx = ccy === 'CNY' ? 1 : (fxOf(ccy) ? fxOf(ccy).rate : null);
+    const ccy = ENT(e).ccy || 'CNY', fx = ccy === 'CNY' ? 1 : snap?.fx?.[ccy + '/CNY']?.rate ?? null;
     const bal = l ? l.balance : null;
     const auto = autoRestr.get(k) || 0;                    // 自动识别受限（人民币）
     const autoLocal = fx ? auto / fx : auto;                // 折回账户币种
@@ -222,20 +251,15 @@ function accountRows() {
       available: avail,
       cnyBalance: (bal != null && fx) ? bal * fx : null,
       cnyAvail: (avail != null && fx) ? avail * fx : null,
-      basis: l ? '逐笔余额' : '无余额'
+      basis: l ? (l.balance_estimated ? '次月流水倒推' : '逐笔余额') : '无余额'
     });
   });
   return out.sort((a, b) => E().findIndex(x => x.short === a.entity) - E().findIndex(x => x.short === b.entity));
 }
-function safeLine(e) {
-  const v = (S.meta.safeLines || {})[e] || 0;
-  if (v) return v;
-  const r = rows().filter(x => x.entity === e && x.direction === '支');
-  const ms = new Set(r.map(x => x.txn_date.slice(0, 7)));
-  const avg = ms.size ? r.reduce((s, x) => s + cny(x), 0) / ms.size : 0;
-  return Math.round(avg * 0.5 / 10000) * 10000;
-}
-const isSafeSet = e => !!(S.meta.safeLines || {})[e];
+const manualSafeLine = e => {
+  const value = S.meta?.safeLines?.[e];
+  return Number.isFinite(value) && value > 0 ? value : null;
+};
 
 /* ---------- 文件解析（只做字段识别，不做科目判断） ---------- */
 const FLOW_ALIAS = {
@@ -304,16 +328,18 @@ const colIdx = ref => {
   let n = 0; for (const ch of m[1]) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1;
 };
 function sheetRows(xml, shared) {
-  const out = []; const re = /<row[^>]*>([\s\S]*?)<\/row>/g; let m;
+  /* 兼容带命名空间前缀的写法（<x:row>/<x:c>/<x:v>）：有的导出工具会带 x: 前缀，
+     Excel 打开正常，但按裸标签名匹配会一行都读不到 → 误报「表头识别失败」。 */
+  const out = []; const re = /<(?:[A-Za-z][\w.-]*:)?row[^>]*>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?row>/g; let m;
   while ((m = re.exec(xml))) {
-    const cells = []; const cre = /<c\s+([^>]*?)(\/>|>([\s\S]*?)<\/c>)/g; let cm;
+    const cells = []; const cre = /<(?:[A-Za-z][\w.-]*:)?c\s+([^>]*?)(\/>|>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?c>)/g; let cm;
     while ((cm = cre.exec(m[1]))) {
       const attrs = cm[1], inner = cm[3] || '';
       const ref = (attrs.match(/r="([A-Z]+\d+)"/) || [])[1] || '';
       const t = (attrs.match(/t="([^"]+)"/) || [])[1] || '';
       let v = '';
-      if (t === 'inlineStr') { const is = inner.match(/<t[^>]*>([\s\S]*?)<\/t>/); v = is ? is[1] : ''; }
-      else { const vm = inner.match(/<v>([\s\S]*?)<\/v>/); v = vm ? vm[1] : ''; if (t === 's') v = shared[Number(v)] || ''; }
+      if (t === 'inlineStr') { const is = inner.match(/<(?:[A-Za-z][\w.-]*:)?t[^>]*>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?t>/); v = is ? is[1] : ''; }
+      else { const vm = inner.match(/<(?:[A-Za-z][\w.-]*:)?v>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?v>/); v = vm ? vm[1] : ''; if (t === 's') v = shared[Number(v)] || ''; }
       v = String(v).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"');
       const i = ref ? colIdx(ref) : cells.length;
       while (cells.length < i) cells.push('');
@@ -323,29 +349,55 @@ function sheetRows(xml, shared) {
   }
   return out;
 }
-async function readXlsx(buf) {
+/* 读 xlsx：兼容带命名空间前缀（<x:row>/<x:c>）的写法；工作表按名称/期间挑，
+   一张文件里放多个月（2026-09/10/11）时能取到所选月份那张。 */
+async function readXlsx(buf, wantSheet) {
   const files = await unzip(buf);
   const dec = u8 => new TextDecoder('utf-8').decode(u8);
   const shared = [];
   if (files.get('xl/sharedStrings.xml')) {
-    const re = /<si>([\s\S]*?)<\/si>/g; let m; const xml = dec(files.get('xl/sharedStrings.xml'));
-    while ((m = re.exec(xml))) shared.push(Array.from(m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)).map(x => x[1]).join('').replace(/&amp;/g, '&').replace(/&lt;/g, '<'));
+    const re = /<(?:[A-Za-z][\w.-]*:)?si[^>]*>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?si>/g; let m; const xml = dec(files.get('xl/sharedStrings.xml'));
+    while ((m = re.exec(xml))) shared.push(Array.from(m[1].matchAll(/<(?:[A-Za-z][\w.-]*:)?t[^>]*>([\s\S]*?)<\/(?:[A-Za-z][\w.-]*:)?t>/g)).map(x => x[1]).join('').replace(/&amp;/g, '&').replace(/&lt;/g, '<'));
   }
-  let target = 'xl/worksheets/sheet1.xml', name = 'Sheet1';
-  if (files.get('xl/workbook.xml')) {
-    const wb = dec(files.get('xl/workbook.xml'));
-    const sm = wb.match(/<sheet[^>]*name="([^"]+)"[^>]*r:id="rId(\d+)"/);
-    if (sm) {
-      name = sm[1];
-      const rels = files.get('xl/_rels/workbook.xml.rels');
-      if (rels) { const rm = dec(rels).match(new RegExp('Id="rId' + sm[2] + '"[^>]*Target="([^"]+)"')); if (rm) target = rm[1].startsWith('/') ? rm[1].slice(1) : 'xl/' + rm[1].replace(/^\.\//, ''); }
+  let name = 'Sheet1', target = 'xl/worksheets/sheet1.xml';
+  const wbData = files.get('xl/workbook.xml');
+  if (wbData) {
+    const wb = dec(wbData);
+    const relsData = files.get('xl/_rels/workbook.xml.rels');
+    const relMap = {};
+    if (relsData) {
+      const relsTxt = dec(relsData);
+      for (const rl of relsTxt.matchAll(/<(?:[A-Za-z][\w.-]*:)?Relationship[^>]*>/g)) {
+        const id = (rl[0].match(/Id="([^"]+)"/) || [])[1];
+        const tg = (rl[0].match(/Target="([^"]+)"/) || [])[1];
+        if (id && tg) relMap[id] = tg;
+      }
+    }
+    const sheets = [];
+    for (const sm of wb.matchAll(/<(?:[A-Za-z][\w.-]*:)?sheet[^>]*>/g)) {
+      const nm = (sm[0].match(/name="([^"]+)"/) || [])[1];
+      const rid = (sm[0].match(/(?:[A-Za-z]+:)?id="([^"]+)"/) || [])[1] || '';
+      if (nm) sheets.push({ name: nm, target: relMap[rid] || '' });
+    }
+    if (sheets.length) {
+      let pick = sheets[0];
+      if (wantSheet) {
+        const w = String(wantSheet).replace(/[年.]/g, '-');
+        pick = sheets.find(s => s.name === w)
+          || sheets.find(s => s.name.indexOf(w) >= 0)
+          || sheets.find(s => s.name.replace(/[年.]/g, '-').indexOf(w) >= 0)
+          || pick;
+      }
+      name = pick.name;
+      if (pick.target) target = pick.target;
     }
   }
-  const f = files.get(target) || files.get('xl/worksheets/sheet1.xml');
+  const norm = t => t.startsWith('/') ? t.slice(1) : (t.startsWith('xl/') ? t : 'xl/' + t.replace(/^\.\//, ''));
+  const f = files.get(target) || files.get(norm(target)) || files.get('xl/worksheets/sheet1.xml');
   if (!f) throw new Error('未找到工作表');
   return { name, rows: sheetRows(dec(f), shared) };
 }
-async function readFileRows(file) {
+async function readFileRows(file, wantSheet) {
   const buf = await file.arrayBuffer();
   const u8 = new Uint8Array(buf.slice(0, 4));
   const isZip = u8[0] === 0x50 && u8[1] === 0x4B;              // xlsx / xlsm
@@ -356,7 +408,7 @@ async function readFileRows(file) {
     r.rows.pdfInfo = { owner: r.owner, currency: r.currency, warnings: r.warnings || [] };
     return r.rows;
   }
-  if (isZip) return (await readXlsx(buf)).rows;
+  if (isZip) return (await readXlsx(buf, wantSheet)).rows;
   const head = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(buf.slice(0, 400))).toLowerCase();
   if (isOle || /\.xls$/i.test(file.name) || head.includes('<html') || head.includes('<table')) {
     // 旧版 .xls / 假 xls（HTML 表格）：交给本地服务端用 xlrd 解析
@@ -495,21 +547,31 @@ function zipStore(files) {
   ev.setUint32(12, cdSize, true); ev.setUint32(16, off, true);
   return new Blob([...chunks, ...cd, end], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
-const xesc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const xesc = s => String(s == null ? '' : s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const colName = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
-const sheetXml = rowsArr => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsArr.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => {
-  if (v == null || v === '') return '';
-  const ref = colName(ci) + (ri + 1);
-  const n = typeof v === 'number' || (/^-?\d+(\.\d+)?$/.test(String(v)) && !/^0\d/.test(String(v)));
-  return n ? `<c r="${ref}"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
-}).join('') + '</row>').join('')}</sheetData></worksheet>`;
+function sheetXml(rows) {
+  const body = rows.map((row, i) => {
+    const cells = row.map((v, j) => {
+      if (v == null || v === '') return '';
+      const ref = colName(j) + (i + 1);
+      const n = typeof v === 'number' || (/^-?\d+(\.\d+)?$/.test(String(v)) && !/^0\d/.test(String(v)));
+      return n ? `<c r="${ref}"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
+    }).join('');
+    return `<row r="${i + 1}">${cells}</row>`;
+  }).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+}
+
 function buildXlsx(sheets) {
   const enc = new TextEncoder(), files = [];
   files.push({ name: '[Content_Types].xml', data: enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`) });
   files.push({ name: '_rels/.rels', data: enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`) });
   files.push({ name: 'xl/workbook.xml', data: enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${xesc(s.name || ('Sheet' + (i + 1)))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`) });
   files.push({ name: 'xl/_rels/workbook.xml.rels', data: enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`) });
-  sheets.forEach((s, i) => files.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: enc.encode(sheetXml(s.rows)) }));
+  sheets.forEach((s, i) => {
+    files.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: enc.encode(sheetXml(s.rows)) });
+  });
   return zipStore(files);
 }
 function download(blob, name) {

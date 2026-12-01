@@ -29,7 +29,7 @@ class RuleLearningTests(unittest.TestCase):
         import db11
         self.db = db11
         self.db.init_db()
-        batch, duplicate = self.db.create_batch("内曜", "2026-11", "人工确认.xlsx", "rule-learning-sha")
+        batch, duplicate = self.db.create_batch("示例主体", "2026-11", "人工确认.xlsx", "rule-learning-sha")
         self.assertFalse(duplicate)
         self.bid = batch["id"]
         self.db.import_rows(self.bid, [{
@@ -64,21 +64,32 @@ class RuleLearningTests(unittest.TestCase):
         self.assertEqual(len(rules), 1)
         rule = rules[0]
         self.assertEqual(rule["match_on"], "history")
-        self.assertEqual(rule["entity"], ["内曜"])
+        self.assertEqual(rule["entity"], ["示例主体"])
         self.assertEqual(rule["account"], ["*"])
         self.assertEqual(rule["pattern"], "杭州示例服务商")
         self.assertEqual(rule["memo_pattern"], "采购服务费")
         self.assertEqual(rule["code"], "B06")
 
         c = self.db.conn()
-        hit, _, _ = self.db.classify(c, "支", "杭州 示例服务商", "采购服务费", "内曜", 1800)
-        varied, _, _ = self.db.classify(c, "支", "杭州示例服务商", "下月服务费", "内曜", 1800)
+        hit, _, _ = self.db.classify(c, "支", "杭州 示例服务商", "采购服务费", "示例主体", 1800)
+        varied, _, _ = self.db.classify(c, "支", "杭州示例服务商", "下月服务费", "示例主体", 1800)
         miss, _, _ = self.db.classify(c, "支", "杭州示例服务商", "采购服务费", "另一公司", 1800)
         c.commit()
         c.close()
         self.assertEqual(hit, "B06")
         self.assertEqual(varied, "B06")
         self.assertIsNone(miss)
+
+        next_batch, duplicate = self.db.create_batch("示例主体", "2026-12", "历史命中.xlsx", "history-hit-sha")
+        self.assertFalse(duplicate)
+        imported = self.db.import_rows(next_batch["id"], [{
+            "date": "2026-12-03", "dir": "支", "amount": 2000.0,
+            "cp": "杭州 示例服务商", "memo": "下月服务费"
+        }], "测试员", True)
+        row = self.db.batch_rows(next_batch["id"])[0]
+        self.assertEqual((imported["pending"], imported["historyMatched"]), (0, 1))
+        self.assertEqual((row["status"], row["code"]), ("confirmed", "B06"))
+        self.assertIn("人工历史命中（户名一致）", row["confidence"])
 
     def test_similar_counterparty_and_conflicting_history(self):
         self.db.save_flow_assignments(self.bid, [{'id': self.row_id, 'code': 'B06'}], '测试员')
@@ -91,8 +102,8 @@ class RuleLearningTests(unittest.TestCase):
         self.db.save_flow_assignments(self.bid, [{'id':second['id'],'code':'B02'}], '测试员')
         self.db.confirm_batch(self.bid, '测试员')
         c = self.db.conn()
-        matched = self.db.classify(c, '支', '杭州示例服务商', '十月仓储物流服务', '内曜', 200)
-        ambiguous = self.db.classify(c, '支', '杭州示例服务商', '电子转账', '内曜', 200)
+        matched = self.db.classify(c, '支', '杭州示例服务商', '十月仓储物流服务', '示例主体', 200)
+        ambiguous = self.db.classify(c, '支', '杭州示例服务商', '电子转账', '示例主体', 200)
         c.close()
         self.assertEqual(matched[0], 'B02')
         self.assertIsNone(ambiguous[0])
@@ -102,9 +113,9 @@ class RuleLearningTests(unittest.TestCase):
         self.db.save_flow_assignments(self.bid, [{'id': self.row_id, 'code':'B06'}], '测试员')
         self.db.confirm_batch(self.bid, '测试员')
         c = self.db.conn()
-        similar = self.db.classify(c, '支', '杭州示例服务商店', '电子转账', '内曜', 200)
-        memo = self.db.classify(c, '支', '', '十月服务费', '内曜', 200)
-        blank = self.db.classify(c, '支', '', '电子转账', '内曜', 200)
+        similar = self.db.classify(c, '支', '杭州示例服务商店', '电子转账', '示例主体', 200)
+        memo = self.db.classify(c, '支', '', '十月服务费', '示例主体', 200)
+        blank = self.db.classify(c, '支', '', '电子转账', '示例主体', 200)
         c.close()
         self.assertEqual(similar[0], 'B06')
         self.assertEqual(memo[0], 'B06')
@@ -113,10 +124,10 @@ class RuleLearningTests(unittest.TestCase):
     def test_similar_multiple_counterparties_are_not_auto_resolved(self):
         import history_match
         def row(name, code, idx):
-            return {'scope':'history','direction':'支','entity':'内曜','account':'*',
+            return {'scope':'history','direction':'支','entity':'示例主体','account':'*',
                     'keyword':name,'memo_pattern':'电子转账','code':code,'id':idx}
         rules = [row('杭州明华科技有限公司', 'B01', 1), row('杭州明达科技有限公司', 'B04', 2)]
-        result = history_match.match(rules, '支', '杭州明伟科技有限公司', '', '内曜', '')
+        result = history_match.match(rules, '支', '杭州明伟科技有限公司', '', '示例主体', '')
         self.assertIsNone(result[0])
         self.assertIn('多家', result[2])
 
@@ -140,7 +151,7 @@ class RuleLearningTests(unittest.TestCase):
         c = self.db.conn()
         self.assertEqual(dict(c.execute('SELECT * FROM flow_raw WHERE id=?', (self.row_id,)).fetchone()), before)
         self.assertEqual(c.execute("SELECT enabled FROM match_rule WHERE source='manual_back'").fetchone()[0], 0)
-        self.assertEqual(self.db.classify(c, '支', '杭州示例服务商', '不同摘要', '内曜', 100)[0], 'B06')
+        self.assertEqual(self.db.classify(c, '支', '杭州示例服务商', '不同摘要', '示例主体', 100)[0], 'B06')
         c.close()
         again = migrate_history_rules.migrate(dbpath, self.rulebook)
         self.assertEqual((again['new_rules'], again['legacy_rules_to_disable']), (0, 0))
@@ -186,7 +197,7 @@ class RuleLearningTests(unittest.TestCase):
         row = next(r for r in self.db.batch_rows(self.bid) if r['account'] == '123456')
         self.assertEqual(row['balance_date'], '2026-11-18')
         self.db.confirm_flows([row['id']], 'B06', '测试员')
-        balance = next(x for x in self.db.snapshot('内曜', '2026-11')['balances'] if x['account'] == '123456')
+        balance = next(x for x in self.db.snapshot('示例主体', '2026-11')['balances'] if x['account'] == '123456')
         self.assertEqual((balance['balance'], balance['date']), (200, '2026-11-18'))
 
     def test_decimal_account_is_not_used_as_scope(self):
